@@ -15,6 +15,7 @@ data class ImportedDriverRow(
   val registrationDateIso: String,
   val expirationDateIso: String,
   val internalRegCode: String,
+  val vehicleImagePath: String? = null,
 )
 
 data class CsvParseResult(
@@ -107,6 +108,7 @@ object CsvDriverImporter {
         rawInternalCode.ifBlank {
           DateUtils.generateInternalRegCode(finalStation, regIso)
         }
+      val rawImagePath = cell(CsvField.IMAGE_PATH).ifBlank { null }
 
       validRows.add(
         ImportedDriverRow(
@@ -119,6 +121,7 @@ object CsvDriverImporter {
           registrationDateIso = regIso,
           expirationDateIso = expIso,
           internalRegCode = finalCode,
+          vehicleImagePath = rawImagePath,
         )
       )
     }
@@ -140,6 +143,7 @@ object CsvDriverImporter {
     REG_DATE,
     EXP_DATE,
     INTERNAL_CODE,
+    IMAGE_PATH,
   }
 
   private fun defaultPositionalMap(): Map<CsvField, Int> =
@@ -153,6 +157,7 @@ object CsvDriverImporter {
       CsvField.REG_DATE to 6,
       CsvField.EXP_DATE to 7,
       CsvField.INTERNAL_CODE to 8,
+      CsvField.IMAGE_PATH to 9,
     )
 
   private fun detectHeaderMap(columns: List<String>): Map<CsvField, Int>? {
@@ -177,6 +182,8 @@ object CsvDriverImporter {
           map[CsvField.EXP_DATE] = index
         "internalregcode", "internalregistrationcode", "internalcode", "regcode", "code", "passcode" ->
           map[CsvField.INTERNAL_CODE] = index
+        "vehicleimagepath", "imagepath", "vehicleimage", "photo", "photopath" ->
+          map[CsvField.IMAGE_PATH] = index
       }
     }
     return if (map.containsKey(CsvField.DRIVER_NAME) || map.containsKey(CsvField.LICENSE_PLATE)) {
@@ -212,5 +219,39 @@ object CsvDriverImporter {
     }
     result.add(current.toString())
     return result
+  }
+
+  fun exportRecordsToCsv(records: List<com.example.data.VehicleRecord>): String {
+    val sb = StringBuilder()
+    sb.appendLine(
+      "driver_name,license_plate,driver_license_number,phone_number,station_location,vehicle_type,registration_date,expiration_date,internal_reg_code,vehicle_image_path"
+    )
+    for (record in records) {
+      val row =
+        listOf(
+          record.driverName,
+          record.licensePlate,
+          record.driverLicenseNumber,
+          record.phoneNumber,
+          record.stationLocation,
+          record.vehicleType,
+          record.registrationDateIso,
+          record.expirationDateIso,
+          record.internalRegCode,
+          record.vehicleImagePath.orEmpty(),
+        ).joinToString(",") { escapeCsvCell(it) }
+      sb.appendLine(row)
+    }
+    return sb.toString()
+  }
+
+  private fun escapeCsvCell(value: String): String {
+    val needsQuotes =
+      value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
+    return if (needsQuotes) {
+      "\"${value.replace("\"", "\"\"")}\""
+    } else {
+      value
+    }
   }
 }

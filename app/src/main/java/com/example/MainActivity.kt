@@ -17,10 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -61,11 +64,15 @@ import com.example.data.VehicleRecord
 import com.example.ui.GatePassViewModel
 import com.example.ui.RegistrationPrefill
 import com.example.ui.StatusFilter
+import com.example.ui.components.VehicleImageViewerDialog
+import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CsvGuideDialog
 import com.example.ui.screens.CsvOutcomeDialog
 import com.example.ui.screens.CsvPreviewImportDialog
 import com.example.ui.screens.RegisterFormScreen
 import com.example.ui.screens.RegistryScreen
+import com.example.ui.screens.RestoreBackupPreviewDialog
+import com.example.ui.screens.RestoreOutcomeDialog
 import com.example.ui.screens.VehicleDetailDialog
 import com.example.ui.screens.VerifyScreen
 import com.example.ui.theme.GatePassTheme
@@ -73,6 +80,7 @@ import com.example.util.DateUtils
 
 const val ROUTE_VERIFY = "verify"
 const val ROUTE_REGISTRY = "registry"
+const val ROUTE_ADMIN = "admin"
 const val ROUTE_REGISTER = "register"
 
 class MainActivity : ComponentActivity() {
@@ -100,15 +108,21 @@ fun GatePassApp(
   val stats by viewModel.registryStats.collectAsStateWithLifecycle()
   val filteredRecords by viewModel.filteredRecords.collectAsStateWithLifecycle()
   val filterState by viewModel.filterState.collectAsStateWithLifecycle()
+  val isAdminUnlocked by viewModel.isAdminUnlocked.collectAsStateWithLifecycle()
+  val adminAuthError by viewModel.adminAuthError.collectAsStateWithLifecycle()
   val verificationResult by viewModel.verificationResult.collectAsStateWithLifecycle()
   val recentScans by viewModel.recentScans.collectAsStateWithLifecycle()
   val pendingCsvParse by viewModel.pendingCsvParse.collectAsStateWithLifecycle()
   val lastImportOutcome by viewModel.lastImportOutcome.collectAsStateWithLifecycle()
+  val pendingBackupRestore by viewModel.pendingBackupRestore.collectAsStateWithLifecycle()
+  val lastRestoreOutcome by viewModel.lastRestoreOutcome.collectAsStateWithLifecycle()
+  val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var showCsvGuideDialog by remember { mutableStateOf(false) }
   var selectedDetailRecord by remember { mutableStateOf<VehicleRecord?>(null) }
+  var selectedImageRecord by remember { mutableStateOf<VehicleRecord?>(null) }
   var formPrefill by remember { mutableStateOf(RegistrationPrefill()) }
 
   val csvOpenLauncher =
@@ -125,6 +139,27 @@ fun GatePassApp(
       }
     }
 
+  val csvExportLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+      if (uri != null) {
+        viewModel.exportAllRecordsCsv(context.contentResolver, uri)
+      }
+    }
+
+  val backupCreateLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+      if (uri != null) {
+        viewModel.createFullBackupZip(context.contentResolver, uri)
+      }
+    }
+
+  val backupOpenLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        viewModel.parseBackupZipFromUri(context.contentResolver, uri)
+      }
+    }
+
   LaunchedEffect(snackbarMessage) {
     val msg = snackbarMessage
     if (msg != null) {
@@ -133,26 +168,43 @@ fun GatePassApp(
     }
   }
 
+  val navigateToTab: (String) -> Unit = { route ->
+    navController.navigate(route) {
+      popUpTo(ROUTE_VERIFY) { saveState = true }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
   val openNewRegistration: (RegistrationPrefill) -> Unit = { prefill ->
-    formPrefill = prefill
-    navController.navigate(ROUTE_REGISTER)
+    if (isAdminUnlocked) {
+      formPrefill = prefill
+      navController.navigate(ROUTE_REGISTER)
+    } else {
+      navigateToTab(ROUTE_ADMIN)
+    }
   }
 
   val openEditRegistration: (VehicleRecord) -> Unit = { record ->
-    formPrefill =
-      RegistrationPrefill(
-        existingRecordId = record.id,
-        driverName = record.driverName,
-        licensePlate = record.licensePlate,
-        driverLicenseNumber = record.driverLicenseNumber,
-        phoneNumber = record.phoneNumber,
-        stationLocation = record.stationLocation,
-        vehicleType = record.vehicleType,
-        registrationDateIso = record.registrationDateIso,
-        expirationDateIso = record.expirationDateIso,
-        internalRegCode = record.internalRegCode,
-      )
-    navController.navigate(ROUTE_REGISTER)
+    if (isAdminUnlocked) {
+      formPrefill =
+        RegistrationPrefill(
+          existingRecordId = record.id,
+          driverName = record.driverName,
+          licensePlate = record.licensePlate,
+          driverLicenseNumber = record.driverLicenseNumber,
+          phoneNumber = record.phoneNumber,
+          stationLocation = record.stationLocation,
+          vehicleType = record.vehicleType,
+          registrationDateIso = record.registrationDateIso,
+          expirationDateIso = record.expirationDateIso,
+          internalRegCode = record.internalRegCode,
+          vehicleImagePath = record.vehicleImagePath,
+        )
+      navController.navigate(ROUTE_REGISTER)
+    } else {
+      navigateToTab(ROUTE_ADMIN)
+    }
   }
 
   if (showCsvGuideDialog) {
@@ -186,9 +238,25 @@ fun GatePassApp(
     )
   }
 
+  pendingBackupRestore?.let { preview ->
+    RestoreBackupPreviewDialog(
+      preview = preview,
+      onConfirmRestore = { mode -> viewModel.confirmBackupRestore(mode) },
+      onDismiss = { viewModel.dismissBackupDialogs() },
+    )
+  }
+
+  lastRestoreOutcome?.let { outcome ->
+    RestoreOutcomeDialog(
+      outcome = outcome,
+      onDismiss = { viewModel.dismissBackupDialogs() },
+    )
+  }
+
   selectedDetailRecord?.let { detail ->
     VehicleDetailDialog(
       record = detail,
+      isAdminUnlocked = isAdminUnlocked,
       onDismiss = { selectedDetailRecord = null },
       onRenew = { record ->
         viewModel.renewRecordOneYear(record)
@@ -201,6 +269,25 @@ fun GatePassApp(
       onDelete = { record ->
         viewModel.deleteRecord(record)
         selectedDetailRecord = null
+      },
+      onViewImage = { record ->
+        selectedDetailRecord = null
+        selectedImageRecord = record
+      },
+      onOpenAdmin = {
+        selectedDetailRecord = null
+        navigateToTab(ROUTE_ADMIN)
+      },
+    )
+  }
+
+  selectedImageRecord?.let { imgRecord ->
+    VehicleImageViewerDialog(
+      record = imgRecord,
+      onDismiss = { selectedImageRecord = null },
+      onOpenDetails = {
+        selectedImageRecord = null
+        selectedDetailRecord = imgRecord
       },
     )
   }
@@ -217,13 +304,7 @@ fun GatePassApp(
           Spacer(modifier = Modifier.size(16.dp))
           NavigationRailItem(
             selected = currentRoute == ROUTE_VERIFY,
-            onClick = {
-              navController.navigate(ROUTE_VERIFY) {
-                popUpTo(ROUTE_VERIFY) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-              }
-            },
+            onClick = { navigateToTab(ROUTE_VERIFY) },
             icon = {
               Icon(
                 imageVector =
@@ -237,13 +318,7 @@ fun GatePassApp(
           )
           NavigationRailItem(
             selected = currentRoute == ROUTE_REGISTRY,
-            onClick = {
-              navController.navigate(ROUTE_REGISTRY) {
-                popUpTo(ROUTE_VERIFY) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-              }
-            },
+            onClick = { navigateToTab(ROUTE_REGISTRY) },
             icon = {
               Icon(
                 imageVector =
@@ -254,6 +329,20 @@ fun GatePassApp(
             },
             label = { Text("Registry") },
             modifier = Modifier.testTag("nav_registry"),
+          )
+          NavigationRailItem(
+            selected = currentRoute == ROUTE_ADMIN,
+            onClick = { navigateToTab(ROUTE_ADMIN) },
+            icon = {
+              Icon(
+                imageVector =
+                  if (currentRoute == ROUTE_ADMIN) Icons.Filled.AdminPanelSettings
+                  else Icons.Outlined.AdminPanelSettings,
+                contentDescription = "Admin",
+              )
+            },
+            label = { Text("Admin") },
+            modifier = Modifier.testTag("nav_admin"),
           )
         }
       }
@@ -281,26 +370,23 @@ fun GatePassApp(
                 }
               },
               actions = {
-                if (currentRoute == ROUTE_VERIFY) {
-                  IconButton(
-                    onClick = {
-                      val today = DateUtils.todayIso()
-                      openNewRegistration(
-                        RegistrationPrefill(
-                          registrationDateIso = today,
-                          expirationDateIso = DateUtils.addOneYearIso(today),
-                          internalRegCode = DateUtils.generateInternalRegCode("UMAT", today),
-                        )
-                      )
-                    },
-                    modifier = Modifier.testTag("topbar_register_driver"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.PersonAdd,
-                      contentDescription = "Register driver",
-                      tint = MaterialTheme.colorScheme.primary,
-                    )
-                  }
+                IconButton(
+                  onClick = {
+                    if (currentRoute == ROUTE_ADMIN && isAdminUnlocked) {
+                      viewModel.lockAdmin()
+                    } else {
+                      navigateToTab(ROUTE_ADMIN)
+                    }
+                  },
+                  modifier = Modifier.testTag("topbar_admin_lock"),
+                ) {
+                  Icon(
+                    imageVector = if (isAdminUnlocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                    contentDescription = if (isAdminUnlocked) "Admin unlocked" else "Admin locked",
+                    tint =
+                      if (isAdminUnlocked) MaterialTheme.colorScheme.primary
+                      else MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
                 }
                 Surface(
                   color = MaterialTheme.colorScheme.primaryContainer,
@@ -323,13 +409,7 @@ fun GatePassApp(
             NavigationBar {
               NavigationBarItem(
                 selected = currentRoute == ROUTE_VERIFY,
-                onClick = {
-                  navController.navigate(ROUTE_VERIFY) {
-                    popUpTo(ROUTE_VERIFY) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                  }
-                },
+                onClick = { navigateToTab(ROUTE_VERIFY) },
                 icon = {
                   Icon(
                     imageVector =
@@ -343,13 +423,7 @@ fun GatePassApp(
               )
               NavigationBarItem(
                 selected = currentRoute == ROUTE_REGISTRY,
-                onClick = {
-                  navController.navigate(ROUTE_REGISTRY) {
-                    popUpTo(ROUTE_VERIFY) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                  }
-                },
+                onClick = { navigateToTab(ROUTE_REGISTRY) },
                 icon = {
                   Icon(
                     imageVector =
@@ -361,11 +435,25 @@ fun GatePassApp(
                 label = { Text("Registry (${stats.total})") },
                 modifier = Modifier.testTag("nav_registry"),
               )
+              NavigationBarItem(
+                selected = currentRoute == ROUTE_ADMIN,
+                onClick = { navigateToTab(ROUTE_ADMIN) },
+                icon = {
+                  Icon(
+                    imageVector =
+                      if (currentRoute == ROUTE_ADMIN) Icons.Filled.AdminPanelSettings
+                      else Icons.Outlined.AdminPanelSettings,
+                    contentDescription = "Admin",
+                  )
+                },
+                label = { Text("Admin") },
+                modifier = Modifier.testTag("nav_admin"),
+              )
             }
           }
         },
         floatingActionButton = {
-          if (currentRoute == ROUTE_REGISTRY) {
+          if (currentRoute == ROUTE_ADMIN && isAdminUnlocked) {
             ExtendedFloatingActionButton(
               onClick = {
                 val today = DateUtils.todayIso()
@@ -395,6 +483,7 @@ fun GatePassApp(
           composable(ROUTE_VERIFY) {
             VerifyScreen(
               stats = stats,
+              isAdminUnlocked = isAdminUnlocked,
               verificationResult = verificationResult,
               recentScans = recentScans,
               onVerifyQuery = { raw, fromCam ->
@@ -404,14 +493,13 @@ fun GatePassApp(
               onPhotoError = { err -> viewModel.showMessage(err) },
               onRenewRecord = { record -> viewModel.renewRecordOneYear(record) },
               onViewPass = { record -> selectedDetailRecord = record },
+              onViewImage = { record -> selectedImageRecord = record },
               onEditRecord = { record -> openEditRegistration(record) },
               onRegisterPrefilled = { prefill -> openNewRegistration(prefill) },
+              onOpenAdmin = { navigateToTab(ROUTE_ADMIN) },
               onFilterExpiredClick = {
                 viewModel.updateStatusFilter(StatusFilter.EXPIRED)
-                navController.navigate(ROUTE_REGISTRY) {
-                  popUpTo(ROUTE_VERIFY) { saveState = true }
-                  launchSingleTop = true
-                }
+                navigateToTab(ROUTE_REGISTRY)
               },
               contentPadding = innerPadding,
             )
@@ -425,12 +513,33 @@ fun GatePassApp(
               onSearchQueryChange = { viewModel.updateSearchQuery(it) },
               onSearchFieldChange = { viewModel.updateSearchField(it) },
               onStatusFilterChange = { viewModel.updateStatusFilter(it) },
+              onPhotoFilterChange = { viewModel.updatePhotoFilter(it) },
               onExpirationDateChange = { viewModel.updateExpirationDateFilter(it) },
               onDateFilterModeChange = { viewModel.updateDateFilterMode(it) },
               onSortOrderChange = { viewModel.updateSortOrder(it) },
               onClearFilters = { viewModel.clearAllFilters() },
               onRecordClick = { record -> selectedDetailRecord = record },
-              onAddDriverClick = {
+              onViewImageClick = { record -> selectedImageRecord = record },
+              onOpenAdminClick = { navigateToTab(ROUTE_ADMIN) },
+              contentPadding = innerPadding,
+            )
+          }
+
+          composable(ROUTE_ADMIN) {
+            AdminDashboardScreen(
+              isUnlocked = isAdminUnlocked,
+              authError = adminAuthError,
+              records = filteredRecords,
+              stats = stats,
+              filterState = filterState,
+              onUnlock = { code -> viewModel.unlockAdmin(code) },
+              onClearAuthError = { viewModel.clearAdminAuthError() },
+              onLock = { viewModel.lockAdmin() },
+              onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+              onStatusFilterChange = { viewModel.updateStatusFilter(it) },
+              onExpirationDateChange = { viewModel.updateExpirationDateFilter(it) },
+              onClearFilters = { viewModel.clearAllFilters() },
+              onCreateDriver = {
                 val today = DateUtils.todayIso()
                 openNewRegistration(
                   RegistrationPrefill(
@@ -440,10 +549,28 @@ fun GatePassApp(
                   )
                 )
               },
-              onImportCsvClick = { showCsvGuideDialog = true },
-              onExportTemplateClick = {
-                csvTemplateLauncher.launch("driver_registration_template.csv")
+              onEditDriver = { record -> openEditRegistration(record) },
+              onRenewDriver = { record -> viewModel.renewRecordOneYear(record) },
+              onDeleteDriver = { record -> viewModel.deleteRecord(record) },
+              onViewPass = { record -> selectedDetailRecord = record },
+              onViewImage = { record -> selectedImageRecord = record },
+              onImportCsv = { showCsvGuideDialog = true },
+              onExportCsv = { csvExportLauncher.launch("gatepass_registry_backup.csv") },
+              onCreateBackupZip = {
+                backupCreateLauncher.launch("gatepass_backup_${DateUtils.todayIso()}.zip")
               },
+              onRestoreBackupZip = {
+                backupOpenLauncher.launch(
+                  arrayOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/octet-stream",
+                    "*/*",
+                  )
+                )
+              },
+              isBackupBusy = isBackupBusy,
+              onPurgeExpired = { viewModel.purgeExpiredRecords() },
               contentPadding = innerPadding,
             )
           }
@@ -463,6 +590,7 @@ fun GatePassApp(
                 stationLocation,
                 internalRegCode,
                 vehicleType,
+                vehicleImagePath,
                 ->
                 viewModel.saveDriverRecord(
                   existingId = existingId,
@@ -475,6 +603,7 @@ fun GatePassApp(
                   stationLocation = stationLocation,
                   internalRegCode = internalRegCode,
                   vehicleType = vehicleType,
+                  vehicleImagePath = vehicleImagePath,
                 ) {
                   navController.popBackStack()
                 }

@@ -110,7 +110,7 @@ fun StatusBadgePill(
 @Composable
 fun ExpiredRedAlertBanner(
   daysOverdue: Long,
-  onRenewClick: () -> Unit,
+  onRenewClick: (() -> Unit)?,
   modifier: Modifier = Modifier,
 ) {
   val statusColors = LocalGateStatusColors.current
@@ -165,20 +165,22 @@ fun ExpiredRedAlertBanner(
           )
         }
       }
-      Spacer(modifier = Modifier.width(8.dp))
-      Surface(
-        onClick = onRenewClick,
-        color = Color.White,
-        contentColor = statusColors.expiredAccent,
-        shape = RoundedCornerShape(50),
-        modifier = Modifier.testTag("alert_renew_button"),
-      ) {
-        Text(
-          text = "Renew",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.Bold,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-        )
+      if (onRenewClick != null) {
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+          onClick = onRenewClick,
+          color = Color.White,
+          contentColor = statusColors.expiredAccent,
+          shape = RoundedCornerShape(50),
+          modifier = Modifier.testTag("alert_renew_button"),
+        ) {
+          Text(
+            text = "Renew",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+          )
+        }
       }
     }
   }
@@ -188,9 +190,12 @@ fun ExpiredRedAlertBanner(
 @Composable
 fun VerificationResultCard(
   result: VerificationResult.Verified,
+  isAdminUnlocked: Boolean,
   onRenewClick: (VehicleRecord) -> Unit,
   onViewPassClick: (VehicleRecord) -> Unit,
+  onViewImageClick: (VehicleRecord) -> Unit,
   onEditClick: (VehicleRecord) -> Unit,
+  onOpenAdminClick: () -> Unit,
   onScanNext: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -275,7 +280,7 @@ fun VerificationResultCard(
           if (result.status == PassStatus.EXPIRED) {
             ExpiredRedAlertBanner(
               daysOverdue = abs(result.daysRemaining),
-              onRenewClick = { onRenewClick(record) },
+              onRenewClick = if (isAdminUnlocked) ({ onRenewClick(record) }) else null,
             )
           }
 
@@ -304,6 +309,14 @@ fun VerificationResultCard(
               }
             }
           }
+
+          // Registered Vehicle Photo for visual verification at the gate
+          VehiclePhotoBanner(
+            record = record,
+            isAdminUnlocked = isAdminUnlocked,
+            onViewFullImage = onViewImageClick,
+            onAddPhotoClick = { onEditClick(record) },
+          )
 
           // Plate & Vehicle Type Row
           Row(
@@ -434,36 +447,45 @@ fun VerificationResultCard(
               Text("Digital Pass")
             }
 
-            if (result.status != PassStatus.VALID) {
-              Button(
-                onClick = { onRenewClick(record) },
-                colors =
-                  ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                  ),
-                modifier = Modifier.testTag("result_renew_button"),
+            if (isAdminUnlocked) {
+              if (result.status != PassStatus.VALID) {
+                Button(
+                  onClick = { onRenewClick(record) },
+                  colors =
+                    ButtonDefaults.buttonColors(
+                      containerColor = MaterialTheme.colorScheme.primary,
+                    ),
+                  modifier = Modifier.testTag("result_renew_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Renew +1 Yr")
+                }
+              }
+
+              OutlinedButton(
+                onClick = { onEditClick(record) },
+                modifier = Modifier.testTag("result_edit_button"),
               ) {
                 Icon(
-                  imageVector = Icons.Filled.Refresh,
+                  imageVector = Icons.Filled.Edit,
                   contentDescription = null,
                   modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Renew +1 Yr")
+                Text("Edit")
               }
-            }
-
-            OutlinedButton(
-              onClick = { onEditClick(record) },
-              modifier = Modifier.testTag("result_edit_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Edit,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-              )
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Edit")
+            } else {
+              OutlinedButton(
+                onClick = onOpenAdminClick,
+                modifier = Modifier.testTag("result_open_admin_button"),
+              ) {
+                Text("Admin CRUD")
+              }
             }
 
             TextButton(
@@ -488,7 +510,9 @@ fun VerificationResultCard(
 @Composable
 fun NotFoundResultCard(
   result: VerificationResult.NotFound,
+  isAdminUnlocked: Boolean,
   onRegisterPrefilled: () -> Unit,
+  onOpenAdminClick: () -> Unit,
   onClear: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -578,7 +602,7 @@ fun NotFoundResultCard(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Button(
-            onClick = onRegisterPrefilled,
+            onClick = if (isAdminUnlocked) onRegisterPrefilled else onOpenAdminClick,
             modifier = Modifier.weight(1f).testTag("register_from_scan_button"),
           ) {
             Icon(
@@ -587,7 +611,7 @@ fun NotFoundResultCard(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Register Vehicle")
+            Text(if (isAdminUnlocked) "Register Vehicle" else "Admin to Register")
           }
           OutlinedButton(
             onClick = onClear,

@@ -28,6 +28,7 @@ data class VehicleRecord(
   val stationLocation: String,
   val internalRegCode: String,
   val vehicleType: String,
+  val vehicleImagePath: String? = null,
   val createdAtMillis: Long = System.currentTimeMillis(),
   val updatedAtMillis: Long = System.currentTimeMillis(),
 ) {

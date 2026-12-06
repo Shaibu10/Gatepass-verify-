@@ -43,6 +43,7 @@ import com.example.data.BulkImportOutcome
 import com.example.data.VehicleRecord
 import com.example.ui.components.ExpiredRedAlertBanner
 import com.example.ui.components.PassStickerCard
+import com.example.ui.components.VehiclePhotoBanner
 import com.example.ui.theme.LocalGateStatusColors
 import com.example.util.CsvParseResult
 import com.example.util.DateUtils
@@ -264,10 +265,13 @@ fun CsvOutcomeDialog(
 @Composable
 fun VehicleDetailDialog(
   record: VehicleRecord,
+  isAdminUnlocked: Boolean,
   onDismiss: () -> Unit,
   onRenew: (VehicleRecord) -> Unit,
   onEdit: (VehicleRecord) -> Unit,
   onDelete: (VehicleRecord) -> Unit,
+  onViewImage: (VehicleRecord) -> Unit,
+  onOpenAdmin: () -> Unit,
 ) {
   var confirmDelete by remember { mutableStateOf(false) }
   val status = record.status()
@@ -281,14 +285,21 @@ fun VehicleDetailDialog(
     text = {
       Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
       ) {
         if (status == PassStatus.EXPIRED) {
           ExpiredRedAlertBanner(
             daysOverdue = abs(days),
-            onRenewClick = { onRenew(record) },
+            onRenewClick = if (isAdminUnlocked) ({ onRenew(record) }) else null,
           )
         }
+
+        VehiclePhotoBanner(
+          record = record,
+          isAdminUnlocked = isAdminUnlocked,
+          onViewFullImage = onViewImage,
+          onAddPhotoClick = { onEdit(record) },
+        )
 
         PassStickerCard(record = record)
 
@@ -306,7 +317,7 @@ fun VehicleDetailDialog(
           InfoLine("Internal Code", record.internalRegCode)
         }
 
-        if (confirmDelete) {
+        if (isAdminUnlocked && confirmDelete) {
           Surface(
             color = MaterialTheme.colorScheme.errorContainer,
             shape = MaterialTheme.shapes.small,
@@ -345,40 +356,48 @@ fun VehicleDetailDialog(
       }
     },
     confirmButton = {
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedButton(onClick = { onEdit(record) }) {
-          Icon(
-            imageVector = Icons.Filled.Edit,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Edit")
+      if (isAdminUnlocked) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedButton(onClick = { onEdit(record) }) {
+            Icon(
+              imageVector = Icons.Filled.Edit,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Edit")
+          }
+          Button(onClick = { onRenew(record) }) {
+            Icon(
+              imageVector = Icons.Filled.Refresh,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Renew")
+          }
         }
-        Button(onClick = { onRenew(record) }) {
-          Icon(
-            imageVector = Icons.Filled.Refresh,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Renew")
+      } else {
+        Button(onClick = onOpenAdmin) {
+          Text("Manage in Admin")
         }
       }
     },
     dismissButton = {
       Row {
-        TextButton(
-          onClick = { confirmDelete = true },
-          colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.Delete,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Delete")
+        if (isAdminUnlocked) {
+          TextButton(
+            onClick = { confirmDelete = true },
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Delete,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Delete")
+          }
         }
         TextButton(onClick = onDismiss) { Text("Close") }
       }

@@ -19,21 +19,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -57,21 +62,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.VehicleRecord
 import com.example.ui.DateFilterMode
+import com.example.ui.PhotoFilter
 import com.example.ui.RegistryFilterState
 import com.example.ui.RegistryStats
 import com.example.ui.SearchFieldFilter
 import com.example.ui.SortOrder
 import com.example.ui.StatusFilter
 import com.example.ui.components.StatusBadgePill
+import com.example.ui.components.VehicleImageThumbnail
 import com.example.ui.theme.LocalGateStatusColors
 import com.example.util.DateUtils
 import com.example.util.PassStatus
@@ -85,19 +94,20 @@ fun RegistryScreen(
   onSearchQueryChange: (String) -> Unit,
   onSearchFieldChange: (SearchFieldFilter) -> Unit,
   onStatusFilterChange: (StatusFilter) -> Unit,
+  onPhotoFilterChange: (PhotoFilter) -> Unit,
   onExpirationDateChange: (String?) -> Unit,
   onDateFilterModeChange: (DateFilterMode) -> Unit,
   onSortOrderChange: (SortOrder) -> Unit,
   onClearFilters: () -> Unit,
   onRecordClick: (VehicleRecord) -> Unit,
-  onAddDriverClick: () -> Unit,
-  onImportCsvClick: () -> Unit,
-  onExportTemplateClick: () -> Unit,
+  onViewImageClick: (VehicleRecord) -> Unit,
+  onOpenAdminClick: () -> Unit,
   contentPadding: PaddingValues,
   modifier: Modifier = Modifier,
 ) {
   var showExpDatePicker by remember { mutableStateOf(false) }
   var showSortMenu by remember { mutableStateOf(false) }
+  var showGalleryGrid by rememberSaveable { mutableStateOf(false) }
 
   if (showExpDatePicker) {
     val initialMillis =
@@ -132,9 +142,9 @@ fun RegistryScreen(
     modifier = modifier.fillMaxSize().padding(contentPadding),
   ) {
     Column(
-      modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+      modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
     ) {
-      // Search & CSV Bulk Tools Header
+      // Search & Filter Header
       Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier =
@@ -142,37 +152,6 @@ fun RegistryScreen(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
       ) {
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          OutlinedButton(
-            onClick = onImportCsvClick,
-            modifier = Modifier.weight(1f).testTag("import_csv_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.UploadFile,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Bulk CSV Upload", maxLines = 1, overflow = TextOverflow.Ellipsis)
-          }
-
-          OutlinedButton(
-            onClick = onExportTemplateClick,
-            modifier = Modifier.testTag("export_csv_template_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Download,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("CSV Template")
-          }
-        }
 
         // Search input
         OutlinedTextField(
@@ -204,11 +183,38 @@ fun RegistryScreen(
           modifier = Modifier.fillMaxWidth().testTag("registry_search_input"),
         )
 
-        // Search scope pills (explicit License No. filter!)
+        // View Mode (List vs Vehicle Photo Gallery) + Search Scope Pills
         Row(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         ) {
+          FilterChip(
+            selected = !showGalleryGrid,
+            onClick = { showGalleryGrid = false },
+            label = { Text("List") },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ViewList,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.testTag("registry_mode_list"),
+          )
+          FilterChip(
+            selected = showGalleryGrid,
+            onClick = { showGalleryGrid = true },
+            label = { Text("Vehicle Gallery (${stats.withPhoto}/${stats.total})") },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.GridView,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.testTag("registry_mode_gallery"),
+          )
           SearchFieldFilter.entries.forEach { field ->
             FilterChip(
               selected = filterState.searchField == field,
@@ -219,12 +225,31 @@ fun RegistryScreen(
           }
         }
 
-        // Expiration Date Filter + Sort Row
+        // Expiration Date Filter + Photo Filter + Sort Row
         Row(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         ) {
+          FilterChip(
+            selected = filterState.photoFilter == PhotoFilter.WITH_PHOTO,
+            onClick = {
+              val next =
+                if (filterState.photoFilter == PhotoFilter.WITH_PHOTO) PhotoFilter.ALL
+                else PhotoFilter.WITH_PHOTO
+              onPhotoFilterChange(next)
+            },
+            label = { Text("Has Photo (${stats.withPhoto})") },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.PhotoCamera,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.testTag("filter_with_photo_chip"),
+          )
+
           if (filterState.expirationDateFilterIso == null) {
             OutlinedButton(
               onClick = { showExpDatePicker = true },
@@ -347,12 +372,13 @@ fun RegistryScreen(
         }
       }
 
-      // Records List or Empty State
+      // Records List, Vehicle Photo Gallery, or Empty State
       if (records.isEmpty()) {
         val hasActiveFilters =
           filterState.searchQuery.isNotBlank() ||
             filterState.expirationDateFilterIso != null ||
-            filterState.statusFilter != StatusFilter.ALL
+            filterState.statusFilter != StatusFilter.ALL ||
+            filterState.photoFilter != PhotoFilter.ALL
 
         Box(
           contentAlignment = Alignment.Center,
@@ -378,9 +404,9 @@ fun RegistryScreen(
             Text(
               text =
                 if (hasActiveFilters) {
-                  "Try clearing your license number or expiration date filters."
+                  "Try clearing your license number, photo, or expiration date filters."
                 } else {
-                  "Register drivers individually or import a CSV spreadsheet for bulk offline verification."
+                  "Open the Admin Dashboard to register drivers with vehicle photos or bulk import a CSV spreadsheet."
                 },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -394,30 +420,35 @@ fun RegistryScreen(
                 Text("Clear All Filters")
               }
             } else {
-              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                  onClick = onAddDriverClick,
-                  modifier = Modifier.testTag("empty_register_driver_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("Register Driver")
-                }
-                OutlinedButton(onClick = onImportCsvClick) {
-                  Icon(
-                    imageVector = Icons.Filled.UploadFile,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("Import CSV")
-                }
+              Button(
+                onClick = onOpenAdminClick,
+                modifier = Modifier.testTag("empty_open_admin_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.AdminPanelSettings,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Open Admin Dashboard")
               }
             }
+          }
+        }
+      } else if (showGalleryGrid) {
+        LazyVerticalGrid(
+          columns = GridCells.Adaptive(minSize = 158.dp),
+          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.fillMaxSize().testTag("registry_gallery_grid"),
+        ) {
+          gridItems(records, key = { it.id }) { record ->
+            VehicleGalleryCard(
+              record = record,
+              onImageClick = { onViewImageClick(record) },
+              onDetailsClick = { onRecordClick(record) },
+            )
           }
         }
       } else {
@@ -430,6 +461,7 @@ fun RegistryScreen(
             VehicleRegistryItemCard(
               record = record,
               onClick = { onRecordClick(record) },
+              onImageClick = { onViewImageClick(record) },
             )
           }
         }
@@ -439,9 +471,136 @@ fun RegistryScreen(
 }
 
 @Composable
+private fun VehicleGalleryCard(
+  record: VehicleRecord,
+  onImageClick: () -> Unit,
+  onDetailsClick: () -> Unit,
+) {
+  val status = record.status()
+  val statusColors = LocalGateStatusColors.current
+  val accentColor =
+    when (status) {
+      PassStatus.VALID -> statusColors.validAccent
+      PassStatus.EXPIRING_SOON -> statusColors.expiringAccent
+      PassStatus.EXPIRED -> statusColors.expiredAccent
+    }
+
+  Card(
+    onClick = onImageClick,
+    shape = MaterialTheme.shapes.medium,
+    colors =
+      CardDefaults.cardColors(
+        containerColor =
+          if (status == PassStatus.EXPIRED) statusColors.expiredBg.copy(alpha = 0.35f)
+          else MaterialTheme.colorScheme.surfaceContainerLow,
+      ),
+    border =
+      BorderStroke(
+        width = if (status == PassStatus.EXPIRED) 1.5.dp else 1.dp,
+        color =
+          if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
+          else MaterialTheme.colorScheme.outlineVariant,
+      ),
+    modifier = Modifier.fillMaxWidth().testTag("vehicle_gallery_card_${record.id}"),
+  ) {
+    Column {
+      Box(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .height(138.dp)
+            .padding(8.dp),
+      ) {
+        VehicleImageThumbnail(
+          imagePath = record.vehicleImagePath,
+          vehicleType = record.vehicleType,
+          contentDescription = "Photo of ${record.licensePlate}",
+          onClick = onImageClick,
+          modifier = Modifier.fillMaxSize(),
+        )
+
+        Surface(
+          color = accentColor,
+          shape = RoundedCornerShape(50),
+          modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+        ) {
+          Text(
+            text =
+              when (status) {
+                PassStatus.VALID -> "APPROVED"
+                PassStatus.EXPIRING_SOON -> "EXPIRING"
+                PassStatus.EXPIRED -> "EXPIRED"
+              },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+          )
+        }
+      }
+
+      Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Surface(
+            color = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = RoundedCornerShape(6.dp),
+          ) {
+            Text(
+              text = record.licensePlate,
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+          }
+          IconButton(
+            onClick = onDetailsClick,
+            modifier = Modifier.size(32.dp).testTag("gallery_pass_${record.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.QrCode2,
+              contentDescription = "View pass for ${record.licensePlate}",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
+        Text(
+          text = record.driverName,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = "${record.vehicleType} • Exp ${DateUtils.formatDisplayDate(record.expirationDateIso)}",
+          style = MaterialTheme.typography.labelSmall,
+          color =
+            if (status == PassStatus.EXPIRED) statusColors.expiredAccent
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun VehicleRegistryItemCard(
   record: VehicleRecord,
   onClick: () -> Unit,
+  onImageClick: () -> Unit,
 ) {
   val status = record.status()
   val statusColors = LocalGateStatusColors.current
@@ -487,45 +646,64 @@ private fun VehicleRegistryItemCard(
         modifier = Modifier.weight(1f).padding(14.dp),
       ) {
         Row(
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.Top,
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Surface(
-            color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = RoundedCornerShape(6.dp),
-          ) {
-            Text(
-              text = record.licensePlate,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-          }
-          StatusBadgePill(status = status)
-        }
+          VehicleImageThumbnail(
+            imagePath = record.vehicleImagePath,
+            vehicleType = record.vehicleType,
+            contentDescription = "Vehicle photo for ${record.licensePlate}",
+            onClick = if (!record.vehicleImagePath.isNullOrBlank()) onImageClick else null,
+            modifier = Modifier.size(68.dp),
+          )
 
-        Row(
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Text(
-            text = record.driverName,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+          Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.weight(1f),
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = record.vehicleType,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold,
-          )
+          ) {
+            Row(
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Surface(
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(6.dp),
+              ) {
+                Text(
+                  text = record.licensePlate,
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+              }
+              StatusBadgePill(status = status)
+            }
+
+            Row(
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = record.driverName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = record.vehicleType,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+          }
         }
 
         Row(

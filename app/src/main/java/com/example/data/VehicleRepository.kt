@@ -1,10 +1,14 @@
 package com.example.data
 
+import com.example.util.BackupRecordEntry
 import com.example.util.DateUtils
 import com.example.util.ImportedDriverRow
 import com.example.util.ParsedQrPayload
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
+import com.example.util.RestoreMode
+import com.example.util.RestoreOutcome
+import com.example.util.VehicleImageStorage
 import kotlinx.coroutines.flow.Flow
 
 sealed interface VerificationResult {
@@ -87,32 +91,44 @@ class VehicleRepository(private val dao: VehicleDao) {
     stationLocation: String,
     internalRegCode: String,
     vehicleType: String,
+    vehicleImagePath: String? = null,
   ): Long {
     val now = System.currentTimeMillis()
     val cleanPlate = QrStickerParser.normalizePlate(licensePlate)
     val cleanCode = internalRegCode.trim().uppercase()
     val existingByCode = dao.findByInternalCode(cleanCode)
     val targetId = existingId ?: existingByCode?.id ?: 0L
-    val createdAt = existingByCode?.createdAtMillis ?: now
+    val existingRecord = if (targetId != 0L) dao.findById(targetId) else existingByCode
+    val createdAt = existingRecord?.createdAtMillis ?: now
+    val cleanImagePath = vehicleImagePath?.takeIf { it.isNotBlank() }
 
-    val entity =
-      VehicleRecord(
-        id = targetId,
-        driverName = driverName.trim(),
-        licensePlate = cleanPlate,
-        licensePlateNormalized = QrStickerParser.compactPlate(cleanPlate),
-        registrationDateIso = registrationDateIso,
-        expirationDateIso = expirationDateIso,
-        driverLicenseNumber = driverLicenseNumber.trim().uppercase(),
-        driverLicenseNormalized = QrStickerParser.normalizeLicenseNumber(driverLicenseNumber),
-        phoneNumber = phoneNumber.trim(),
-        stationLocation = stationLocation.trim(),
-        internalRegCode = cleanCode,
-        vehicleType = vehicleType.trim(),
-        createdAtMillis = createdAt,
-        updatedAtMillis = now,
+    val previousImagePath = existingRecord?.vehicleImagePath
+    val savedId =
+      dao.insertOrReplace(
+        VehicleRecord(
+          id = targetId,
+          driverName = driverName.trim(),
+          licensePlate = cleanPlate,
+          licensePlateNormalized = QrStickerParser.compactPlate(cleanPlate),
+          registrationDateIso = registrationDateIso,
+          expirationDateIso = expirationDateIso,
+          driverLicenseNumber = driverLicenseNumber.trim().uppercase(),
+          driverLicenseNormalized = QrStickerParser.normalizeLicenseNumber(driverLicenseNumber),
+          phoneNumber = phoneNumber.trim(),
+          stationLocation = stationLocation.trim(),
+          internalRegCode = cleanCode,
+          vehicleType = vehicleType.trim(),
+          vehicleImagePath = cleanImagePath,
+          createdAtMillis = createdAt,
+          updatedAtMillis = now,
+        )
       )
-    return dao.insertOrReplace(entity)
+
+    if (!previousImagePath.isNullOrBlank() && previousImagePath != cleanImagePath) {
+      com.example.util.VehicleImageStorage.deleteManagedImage(previousImagePath)
+    }
+
+    return savedId
   }
 
   suspend fun renewOneYear(record: VehicleRecord): VehicleRecord {
@@ -159,6 +175,7 @@ class VehicleRepository(private val dao: VehicleDao) {
           stationLocation = row.stationLocation.trim(),
           internalRegCode = existing?.internalRegCode ?: cleanCode,
           vehicleType = row.vehicleType.trim(),
+          vehicleImagePath = existing?.vehicleImagePath ?: row.vehicleImagePath?.takeIf { it.isNotBlank() },
           createdAtMillis = existing?.createdAtMillis ?: now,
           updatedAtMillis = now,
         )
@@ -175,7 +192,113 @@ class VehicleRepository(private val dao: VehicleDao) {
     )
   }
 
+  suspend fun getAllRecordsSnapshot(): List<VehicleRecord> = dao.getAllSnapshot()
+
+  suspend fun restoreFromBackup(
+    mode: RestoreMode,
+    entries: List<BackupRecordEntry>,
+    restoredImagePaths: Map<String, String>,
+  ): RestoreOutcome {
+    var inserted = 0
+    var updated = 0
+    var restoredPhotos = 0
+
+    if (mode == RestoreMode.REPLACE_ALL) {
+      val oldPaths = dao.getAllImagePaths()
+      dao.deleteAll()
+      oldPaths.forEach { VehicleImageStorage.deleteManagedImage(it) }
+
+      val newEntities =
+        entries.map { entry ->
+          val cleanPlate = QrStickerParser.normalizePlate(entry.licensePlate)
+          val compactPlate = QrStickerParser.compactPlate(cleanPlate)
+          val cleanCode = entry.internalRegCode.trim().uppercase()
+          val imagePath = entry.imageFileName?.let { restoredImagePaths[it] }
+          if (imagePath != null) restoredPhotos++
+          VehicleRecord(
+            id = 0L,
+            driverName = entry.driverName.trim(),
+            licensePlate = cleanPlate,
+            licensePlateNormalized = compactPlate,
+            registrationDateIso = entry.registrationDateIso,
+            expirationDateIso = entry.expirationDateIso,
+            driverLicenseNumber = entry.driverLicenseNumber.trim().uppercase(),
+            driverLicenseNormalized = QrStickerParser.normalizeLicenseNumber(entry.driverLicenseNumber),
+            phoneNumber = entry.phoneNumber.trim(),
+            stationLocation = entry.stationLocation.trim(),
+            internalRegCode = cleanCode,
+            vehicleType = entry.vehicleType.trim(),
+            vehicleImagePath = imagePath,
+            createdAtMillis = entry.createdAtMillis,
+            updatedAtMillis = entry.updatedAtMillis,
+          )
+        }
+      if (newEntities.isNotEmpty()) {
+        dao.insertAll(newEntities)
+      }
+      inserted = newEntities.size
+    } else {
+      for (entry in entries) {
+        val cleanPlate = QrStickerParser.normalizePlate(entry.licensePlate)
+        val compactPlate = QrStickerParser.compactPlate(cleanPlate)
+        val cleanCode = entry.internalRegCode.trim().uppercase()
+        val existing = dao.findByInternalCode(cleanCode) ?: dao.findByCompactPlate(compactPlate)
+        val restoredImagePath = entry.imageFileName?.let { restoredImagePaths[it] }
+        if (restoredImagePath != null) restoredPhotos++
+
+        val finalImagePath = restoredImagePath ?: existing?.vehicleImagePath
+        val oldReplacedPath =
+          if (restoredImagePath != null &&
+            !existing?.vehicleImagePath.isNullOrBlank() &&
+            existing?.vehicleImagePath != restoredImagePath
+          ) {
+            existing?.vehicleImagePath
+          } else null
+
+        val entity =
+          VehicleRecord(
+            id = existing?.id ?: 0L,
+            driverName = entry.driverName.trim(),
+            licensePlate = cleanPlate,
+            licensePlateNormalized = compactPlate,
+            registrationDateIso = entry.registrationDateIso,
+            expirationDateIso = entry.expirationDateIso,
+            driverLicenseNumber = entry.driverLicenseNumber.trim().uppercase(),
+            driverLicenseNormalized = QrStickerParser.normalizeLicenseNumber(entry.driverLicenseNumber),
+            phoneNumber = entry.phoneNumber.trim(),
+            stationLocation = entry.stationLocation.trim(),
+            internalRegCode = existing?.internalRegCode ?: cleanCode,
+            vehicleType = entry.vehicleType.trim(),
+            vehicleImagePath = finalImagePath,
+            createdAtMillis = existing?.createdAtMillis ?: entry.createdAtMillis,
+            updatedAtMillis = entry.updatedAtMillis,
+          )
+        dao.insertOrReplace(entity)
+        if (oldReplacedPath != null) {
+          VehicleImageStorage.deleteManagedImage(oldReplacedPath)
+        }
+        if (existing != null) updated++ else inserted++
+      }
+    }
+
+    return RestoreOutcome(
+      mode = mode,
+      insertedCount = inserted,
+      updatedCount = updated,
+      restoredPhotoCount = restoredPhotos,
+    )
+  }
+
   suspend fun deleteById(id: Long) {
+    val imagePath = dao.getImagePathById(id)
     dao.deleteById(id)
+    VehicleImageStorage.deleteManagedImage(imagePath)
+  }
+
+  suspend fun purgeExpired(todayIso: String = DateUtils.todayIso()): Int {
+    val expiredPaths = dao.getExpiredImagePaths(todayIso)
+    val count = dao.deleteExpired(todayIso)
+    expiredPaths.forEach { VehicleImageStorage.deleteManagedImage(it) }
+    return count
   }
 }

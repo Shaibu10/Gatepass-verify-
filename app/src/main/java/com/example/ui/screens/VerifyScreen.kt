@@ -69,6 +69,7 @@ import com.example.util.PassStatus
 @Composable
 fun VerifyScreen(
   stats: RegistryStats,
+  isAdminUnlocked: Boolean,
   verificationResult: VerificationResult?,
   recentScans: List<RecentScanEntry>,
   onVerifyQuery: (String, Boolean) -> Unit,
@@ -76,8 +77,10 @@ fun VerifyScreen(
   onPhotoError: (String) -> Unit,
   onRenewRecord: (VehicleRecord) -> Unit,
   onViewPass: (VehicleRecord) -> Unit,
+  onViewImage: (VehicleRecord) -> Unit,
   onEditRecord: (VehicleRecord) -> Unit,
   onRegisterPrefilled: (RegistrationPrefill) -> Unit,
+  onOpenAdmin: () -> Unit,
   onFilterExpiredClick: () -> Unit,
   contentPadding: PaddingValues,
   modifier: Modifier = Modifier,
@@ -122,6 +125,7 @@ fun VerifyScreen(
         ) {
           VerificationResultArea(
             verificationResult = verificationResult,
+            isAdminUnlocked = isAdminUnlocked,
             recentScans = recentScans,
             onVerifyRecent = { raw ->
               manualInput = raw
@@ -130,8 +134,10 @@ fun VerifyScreen(
             onClearResult = onClearResult,
             onRenewRecord = onRenewRecord,
             onViewPass = onViewPass,
+            onViewImage = onViewImage,
             onEditRecord = onEditRecord,
             onRegisterPrefilled = onRegisterPrefilled,
+            onOpenAdmin = onOpenAdmin,
           )
         }
       }
@@ -169,6 +175,7 @@ fun VerifyScreen(
 
           VerificationResultArea(
             verificationResult = verificationResult,
+            isAdminUnlocked = isAdminUnlocked,
             recentScans = recentScans,
             onVerifyRecent = { raw ->
               manualInput = raw
@@ -177,8 +184,10 @@ fun VerifyScreen(
             onClearResult = onClearResult,
             onRenewRecord = onRenewRecord,
             onViewPass = onViewPass,
+            onViewImage = onViewImage,
             onEditRecord = onEditRecord,
             onRegisterPrefilled = onRegisterPrefilled,
+            onOpenAdmin = onOpenAdmin,
           )
 
           Spacer(modifier = Modifier.height(72.dp))
@@ -341,27 +350,34 @@ private fun ManualLookupBox(
 @Composable
 private fun VerificationResultArea(
   verificationResult: VerificationResult?,
+  isAdminUnlocked: Boolean,
   recentScans: List<RecentScanEntry>,
   onVerifyRecent: (String) -> Unit,
   onClearResult: () -> Unit,
   onRenewRecord: (VehicleRecord) -> Unit,
   onViewPass: (VehicleRecord) -> Unit,
+  onViewImage: (VehicleRecord) -> Unit,
   onEditRecord: (VehicleRecord) -> Unit,
   onRegisterPrefilled: (RegistrationPrefill) -> Unit,
+  onOpenAdmin: () -> Unit,
 ) {
   when (verificationResult) {
     is VerificationResult.Verified -> {
       VerificationResultCard(
         result = verificationResult,
+        isAdminUnlocked = isAdminUnlocked,
         onRenewClick = onRenewRecord,
         onViewPassClick = onViewPass,
+        onViewImageClick = onViewImage,
         onEditClick = onEditRecord,
+        onOpenAdminClick = onOpenAdmin,
         onScanNext = onClearResult,
       )
     }
     is VerificationResult.NotFound -> {
       NotFoundResultCard(
         result = verificationResult,
+        isAdminUnlocked = isAdminUnlocked,
         onRegisterPrefilled = {
           val parsed = verificationResult.parsedQr
           val today = DateUtils.todayIso()
@@ -377,6 +393,7 @@ private fun VerificationResultArea(
             )
           )
         },
+        onOpenAdminClick = onOpenAdmin,
         onClear = onClearResult,
       )
     }

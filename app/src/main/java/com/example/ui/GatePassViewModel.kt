@@ -10,11 +10,16 @@ import com.example.data.GatePassDatabase
 import com.example.data.VehicleRecord
 import com.example.data.VehicleRepository
 import com.example.data.VerificationResult
+import com.example.util.AdminAuth
+import com.example.util.BackupArchivePreview
 import com.example.util.CsvDriverImporter
 import com.example.util.CsvParseResult
 import com.example.util.DateUtils
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
+import com.example.util.RegistryBackupManager
+import com.example.util.RestoreMode
+import com.example.util.RestoreOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,11 +56,18 @@ enum class SearchFieldFilter(val label: String) {
   DRIVER_NAME("Driver"),
 }
 
+enum class PhotoFilter(val label: String) {
+  ALL("All"),
+  WITH_PHOTO("With Photo"),
+  NO_PHOTO("No Photo"),
+}
+
 data class RegistryStats(
   val total: Int = 0,
   val valid: Int = 0,
   val expiringSoon: Int = 0,
   val expired: Int = 0,
+  val withPhoto: Int = 0,
 )
 
 data class RecentScanEntry(
@@ -70,6 +82,7 @@ data class RegistryFilterState(
   val searchQuery: String = "",
   val searchField: SearchFieldFilter = SearchFieldFilter.ALL,
   val statusFilter: StatusFilter = StatusFilter.ALL,
+  val photoFilter: PhotoFilter = PhotoFilter.ALL,
   val expirationDateFilterIso: String? = null,
   val dateFilterMode: DateFilterMode = DateFilterMode.EXACT_DATE,
   val sortOrder: SortOrder = SortOrder.SOONEST_EXPIRY,
@@ -86,6 +99,7 @@ data class RegistrationPrefill(
   val registrationDateIso: String = DateUtils.todayIso(),
   val expirationDateIso: String = DateUtils.todayPlusOneYearIso(),
   val internalRegCode: String = DateUtils.generateInternalRegCode("UMAT", DateUtils.todayIso()),
+  val vehicleImagePath: String? = null,
 )
 
 class GatePassViewModel(application: Application) : AndroidViewModel(application) {
@@ -111,6 +125,7 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
         var valid = 0
         var expiring = 0
         var expired = 0
+        var withPhoto = 0
         val today = DateUtils.todayIso()
         for (record in records) {
           when (record.status(today)) {
@@ -118,12 +133,16 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
             PassStatus.EXPIRING_SOON -> expiring++
             PassStatus.EXPIRED -> expired++
           }
+          if (!record.vehicleImagePath.isNullOrBlank()) {
+            withPhoto++
+          }
         }
         RegistryStats(
           total = records.size,
           valid = valid,
           expiringSoon = expiring,
           expired = expired,
+          withPhoto = withPhoto,
         )
       }
       .stateIn(
@@ -186,7 +205,14 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
               }
             }
 
-          matchesStatus && matchesExpDate && matchesQuery
+          val matchesPhoto =
+            when (filter.photoFilter) {
+              PhotoFilter.ALL -> true
+              PhotoFilter.WITH_PHOTO -> !record.vehicleImagePath.isNullOrBlank()
+              PhotoFilter.NO_PHOTO -> record.vehicleImagePath.isNullOrBlank()
+            }
+
+          matchesStatus && matchesExpDate && matchesQuery && matchesPhoto
         }
         .let { filtered ->
           when (filter.sortOrder) {
@@ -201,6 +227,12 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
       initialValue = emptyList(),
     )
 
+  private val _isAdminUnlocked = MutableStateFlow(false)
+  val isAdminUnlocked: StateFlow<Boolean> = _isAdminUnlocked.asStateFlow()
+
+  private val _adminAuthError = MutableStateFlow<String?>(null)
+  val adminAuthError: StateFlow<String?> = _adminAuthError.asStateFlow()
+
   private val _verificationResult = MutableStateFlow<VerificationResult?>(null)
   val verificationResult: StateFlow<VerificationResult?> = _verificationResult.asStateFlow()
 
@@ -213,11 +245,46 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
   private val _lastImportOutcome = MutableStateFlow<BulkImportOutcome?>(null)
   val lastImportOutcome: StateFlow<BulkImportOutcome?> = _lastImportOutcome.asStateFlow()
 
+  private val _pendingBackupRestore = MutableStateFlow<BackupArchivePreview?>(null)
+  val pendingBackupRestore: StateFlow<BackupArchivePreview?> = _pendingBackupRestore.asStateFlow()
+
+  private val _lastRestoreOutcome = MutableStateFlow<RestoreOutcome?>(null)
+  val lastRestoreOutcome: StateFlow<RestoreOutcome?> = _lastRestoreOutcome.asStateFlow()
+
+  private val _isBackupBusy = MutableStateFlow(false)
+  val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
   private val _snackbarMessage = MutableStateFlow<String?>(null)
   val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
   private var lastScannedRaw: String? = null
   private var lastScannedAtMillis: Long = 0L
+
+  fun unlockAdmin(accessCode: String): Boolean {
+    return if (AdminAuth.verifyAccessCode(accessCode)) {
+      _isAdminUnlocked.value = true
+      _adminAuthError.value = null
+      _snackbarMessage.value = "Admin Dashboard unlocked"
+      true
+    } else {
+      _adminAuthError.value = "Incorrect access code. Enter valid admin code."
+      false
+    }
+  }
+
+  fun lockAdmin() {
+    _isAdminUnlocked.value = false
+    _adminAuthError.value = null
+    _pendingCsvParse.value = null
+    _lastImportOutcome.value = null
+    _pendingBackupRestore.value = null
+    _lastRestoreOutcome.value = null
+    _snackbarMessage.value = "Admin Dashboard locked"
+  }
+
+  fun clearAdminAuthError() {
+    _adminAuthError.value = null
+  }
 
   fun verifyScannedCode(rawCode: String, fromLiveCamera: Boolean = false) {
     val trimmed = rawCode.trim()
@@ -273,8 +340,13 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
     stationLocation: String,
     internalRegCode: String,
     vehicleType: String,
+    vehicleImagePath: String? = null,
     onSaved: (Long) -> Unit = {},
   ) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to save records"
+      return
+    }
     viewModelScope.launch {
       val id =
         repository.saveRecord(
@@ -288,6 +360,7 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
           stationLocation = stationLocation,
           internalRegCode = internalRegCode,
           vehicleType = vehicleType,
+          vehicleImagePath = vehicleImagePath,
         )
       // Refresh active verification result if it matches this plate or code
       val currentResult = _verificationResult.value
@@ -309,6 +382,10 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun renewRecordOneYear(record: VehicleRecord) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to renew passes"
+      return
+    }
     viewModelScope.launch {
       val updated = repository.renewOneYear(record)
       val currentResult = _verificationResult.value
@@ -326,6 +403,10 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun deleteRecord(record: VehicleRecord) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to delete records"
+      return
+    }
     viewModelScope.launch {
       repository.deleteById(record.id)
       val currentResult = _verificationResult.value
@@ -333,6 +414,25 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
         _verificationResult.value = null
       }
       _snackbarMessage.value = "Removed ${record.licensePlate} from local database"
+    }
+  }
+
+  fun purgeExpiredRecords() {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to purge expired records"
+      return
+    }
+    viewModelScope.launch {
+      val deletedCount = repository.purgeExpired(DateUtils.todayIso())
+      val currentResult = _verificationResult.value
+      if (currentResult is VerificationResult.Verified &&
+        currentResult.status == PassStatus.EXPIRED
+      ) {
+        _verificationResult.value = null
+      }
+      _snackbarMessage.value =
+        if (deletedCount > 0) "Removed $deletedCount expired record(s)"
+        else "No expired records to remove"
     }
   }
 
@@ -346,6 +446,10 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
 
   fun updateStatusFilter(status: StatusFilter) {
     _filterState.update { it.copy(statusFilter = status) }
+  }
+
+  fun updatePhotoFilter(photoFilter: PhotoFilter) {
+    _filterState.update { it.copy(photoFilter = photoFilter) }
   }
 
   fun updateExpirationDateFilter(isoDate: String?) {
@@ -386,6 +490,10 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun confirmCsvImport() {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required for bulk CSV import"
+      return
+    }
     val parsed = _pendingCsvParse.value ?: return
     if (parsed.validRows.isEmpty()) return
     viewModelScope.launch {
@@ -422,6 +530,133 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
       _snackbarMessage.value =
         if (ok) "Sample CSV template saved" else "Could not write CSV template"
     }
+  }
+
+  fun exportAllRecordsCsv(contentResolver: ContentResolver, uri: Uri) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to export records"
+      return
+    }
+    val snapshot = allRecords.value
+    viewModelScope.launch {
+      val ok =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            val csvText = CsvDriverImporter.exportRecordsToCsv(snapshot)
+            contentResolver.openOutputStream(uri)?.use { out ->
+              out.write(csvText.toByteArray(Charsets.UTF_8))
+              out.flush()
+            }
+            true
+          }.getOrDefault(false)
+        }
+      _snackbarMessage.value =
+        if (ok) "Exported ${snapshot.size} record(s) to CSV" else "Could not export CSV"
+    }
+  }
+
+  fun createFullBackupZip(contentResolver: ContentResolver, uri: Uri) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to create a backup"
+      return
+    }
+    viewModelScope.launch {
+      _isBackupBusy.value = true
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            val records = repository.getAllRecordsSnapshot()
+            contentResolver.openOutputStream(uri)?.use { out ->
+              RegistryBackupManager.writeBackupZip(
+                records = records,
+                outputStream = out,
+                createdAtIso = DateUtils.todayIso(),
+              )
+            } ?: error("Unable to open destination file")
+          }
+        }
+      _isBackupBusy.value = false
+      result
+        .onSuccess { exported ->
+          _snackbarMessage.value =
+            "Full backup saved: ${exported.recordCount} record(s), ${exported.photoCount} photo(s)"
+        }
+        .onFailure { err ->
+          _snackbarMessage.value =
+            "Backup failed: ${err.localizedMessage ?: "Unable to write archive"}"
+        }
+    }
+  }
+
+  fun parseBackupZipFromUri(contentResolver: ContentResolver, uri: Uri) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to restore a backup"
+      return
+    }
+    viewModelScope.launch {
+      _isBackupBusy.value = true
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+              RegistryBackupManager.readBackupZip(stream)
+            } ?: error("Unable to open selected backup file")
+          }
+        }
+      _isBackupBusy.value = false
+      result
+        .onSuccess { preview ->
+          _pendingBackupRestore.value = preview
+          _lastRestoreOutcome.value = null
+        }
+        .onFailure { err ->
+          _snackbarMessage.value =
+            err.localizedMessage ?: "Invalid or corrupted backup archive"
+        }
+    }
+  }
+
+  fun confirmBackupRestore(mode: RestoreMode) {
+    if (!_isAdminUnlocked.value) {
+      _snackbarMessage.value = "Admin access required to restore a backup"
+      return
+    }
+    val preview = _pendingBackupRestore.value ?: return
+    viewModelScope.launch {
+      _isBackupBusy.value = true
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            val filesDir = getApplication<Application>().filesDir
+            val restoredPaths = RegistryBackupManager.materializeRestoredImages(filesDir, preview)
+            repository.restoreFromBackup(
+              mode = mode,
+              entries = preview.records,
+              restoredImagePaths = restoredPaths,
+            )
+          }
+        }
+      _isBackupBusy.value = false
+      _pendingBackupRestore.value = null
+      result
+        .onSuccess { outcome ->
+          if (mode == RestoreMode.REPLACE_ALL) {
+            _verificationResult.value = null
+          }
+          _lastRestoreOutcome.value = outcome
+          _snackbarMessage.value =
+            "Restored ${outcome.insertedCount + outcome.updatedCount} record(s) and ${outcome.restoredPhotoCount} photo(s)"
+        }
+        .onFailure { err ->
+          _snackbarMessage.value =
+            "Restore failed: ${err.localizedMessage ?: "Unknown error"}"
+        }
+    }
+  }
+
+  fun dismissBackupDialogs() {
+    _pendingBackupRestore.value = null
+    _lastRestoreOutcome.value = null
   }
 
   fun showMessage(message: String) {

@@ -1,10 +1,23 @@
 package com.example
 
+import com.example.data.VehicleRecord
+import com.example.util.AdminAuth
 import com.example.util.CsvDriverImporter
 import com.example.util.DateUtils
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
+import com.example.util.RegistryBackupManager
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,4 +65,166 @@ class GatePassLogicUnitTest {
     assertEquals("2027-11-15", parsed.validRows[0].expirationDateIso)
     assertEquals("2027-03-10", parsed.validRows[1].expirationDateIso)
   }
+
+  @Test
+  fun `admin auth accepts exact access code with trimming and rejects invalid codes`() {
+    assertTrue(AdminAuth.verifyAccessCode("Developer shai"))
+    assertTrue(AdminAuth.verifyAccessCode("  Developer shai  "))
+    assertFalse(AdminAuth.verifyAccessCode("developer shai"))
+    assertFalse(AdminAuth.verifyAccessCode("wrong code"))
+    assertFalse(AdminAuth.verifyAccessCode(""))
+  }
+
+  @Test
+  fun `csv export escapes special characters and round-trips through importer`() {
+    val records =
+      listOf(
+        VehicleRecord(
+          id = 1L,
+          driverName = "Shaibu, \"Shai\" Sulemana",
+          licensePlate = "GR 9206-19",
+          licensePlateNormalized = "GR920619",
+          registrationDateIso = "2026-11-15",
+          expirationDateIso = "2027-11-15",
+          driverLicenseNumber = "DL-GH-884210",
+          driverLicenseNormalized = "DLGH884210",
+          phoneNumber = "+233244001122",
+          stationLocation = "UMaT, Essikado Campus",
+          internalRegCode = "UMAT-SRID-2026",
+          vehicleType = "Motorbike",
+          vehicleImagePath = "/data/user/0/com.example/files/vehicle_images/veh_1.jpg",
+        )
+      )
+
+    val csv = CsvDriverImporter.exportRecordsToCsv(records)
+    val reparsed = CsvDriverImporter.parseCsvText(csv)
+
+    assertEquals(1, reparsed.validRows.size)
+    assertTrue(reparsed.errors.isEmpty())
+    val row = reparsed.validRows.first()
+    assertEquals("Shaibu, \"Shai\" Sulemana", row.driverName)
+    assertEquals("GR 9206-19", row.licensePlate)
+    assertEquals("UMaT, Essikado Campus", row.stationLocation)
+    assertEquals("UMAT-SRID-2026", row.internalRegCode)
+    assertEquals("2027-11-15", row.expirationDateIso)
+    assertEquals("/data/user/0/com.example/files/vehicle_images/veh_1.jpg", row.vehicleImagePath)
+  }
+
+  @Test
+  fun `backup zip export and restore round-trip preserves records and vehicle images`() {
+    val tempRoot = Files.createTempDirectory("gatepass_backup_test").toFile()
+    try {
+      val sourcePhotoFile = File(tempRoot, "source_photo.jpg")
+      val expectedPhotoBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+      sourcePhotoFile.writeBytes(expectedPhotoBytes)
+
+      val records =
+        listOf(
+          VehicleRecord(
+            id = 10L,
+            driverName = "Shaibu \"Shai\"\nSulemana",
+            licensePlate = "GR 9206-19",
+            licensePlateNormalized = "GR920619",
+            registrationDateIso = "2026-11-15",
+            expirationDateIso = "2027-11-15",
+            driverLicenseNumber = "DL-GH-884210",
+            driverLicenseNormalized = "DLGH884210",
+            phoneNumber = "+233244001122",
+            stationLocation = "UMaT Essikado\\Gate 1",
+            internalRegCode = "UMAT-SRID-2026",
+            vehicleType = "SUV",
+            vehicleImagePath = sourcePhotoFile.absolutePath,
+            createdAtMillis = 1700000001000L,
+            updatedAtMillis = 1700000002000L,
+          ),
+          VehicleRecord(
+            id = 11L,
+            driverName = "Ama Mensah",
+            licensePlate = "AS 4412-22",
+            licensePlateNormalized = "AS441222",
+            registrationDateIso = "2026-01-10",
+            expirationDateIso = "2027-01-10",
+            driverLicenseNumber = "DL-GH-551200",
+            driverLicenseNormalized = "DLGH551200",
+            phoneNumber = "+233201234567",
+            stationLocation = "North Gate",
+            internalRegCode = "NG-2026-02",
+            vehicleType = "Sedan",
+            vehicleImagePath = null,
+            createdAtMillis = 1700000003000L,
+            updatedAtMillis = 1700000004000L,
+          ),
+        )
+
+      val zipBuffer = ByteArrayOutputStream()
+      val exportResult =
+        RegistryBackupManager.writeBackupZip(
+          records = records,
+          outputStream = zipBuffer,
+          createdAtIso = "2026-12-06",
+        )
+
+      assertEquals(2, exportResult.recordCount)
+      assertEquals(1, exportResult.photoCount)
+
+      val preview = RegistryBackupManager.readBackupZip(ByteArrayInputStream(zipBuffer.toByteArray()))
+      assertEquals("2026-12-06", preview.createdAtIso)
+      assertEquals(2, preview.records.size)
+      assertEquals(1, preview.photoCount)
+
+      val first = preview.records[0]
+      assertEquals("Shaibu \"Shai\"\nSulemana", first.driverName)
+      assertEquals("GR 9206-19", first.licensePlate)
+      assertEquals("UMaT Essikado\\Gate 1", first.stationLocation)
+      assertEquals(1700000001000L, first.createdAtMillis)
+      assertNotNull(first.imageFileName)
+
+      val second = preview.records[1]
+      assertEquals("Ama Mensah", second.driverName)
+      assertNull(second.imageFileName)
+
+      val restoreFilesDir = File(tempRoot, "restored_app_files").apply { mkdirs() }
+      val materialized = RegistryBackupManager.materializeRestoredImages(restoreFilesDir, preview)
+      val restoredPath = materialized[first.imageFileName]
+      assertNotNull(restoredPath)
+      val restoredFile = File(restoredPath!!)
+      assertTrue(restoredFile.exists())
+      assertArrayEquals(expectedPhotoBytes, restoredFile.readBytes())
+    } finally {
+      tempRoot.deleteRecursively()
+    }
+  }
+
+  @Test(expected = IllegalArgumentException::class)
+  fun `backup reader rejects zip missing manifest`() {
+    val zipBuffer = ByteArrayOutputStream()
+    ZipOutputStream(zipBuffer).use { zip ->
+      zip.putNextEntry(ZipEntry("registry_records.csv"))
+      zip.write("header\n".toByteArray())
+      zip.closeEntry()
+    }
+    RegistryBackupManager.readBackupZip(ByteArrayInputStream(zipBuffer.toByteArray()))
+  }
+
+  @Test
+  fun `backup reader ignores unsafe zip slip image entries`() {
+    val zipBuffer = ByteArrayOutputStream()
+    ZipOutputStream(zipBuffer).use { zip ->
+      zip.putNextEntry(ZipEntry(RegistryBackupManager.MANIFEST_FILE_NAME))
+      zip.write(
+        """{"schemaVersion":1,"createdAtIso":"2026-12-06","records":[]}"""
+          .toByteArray(Charsets.UTF_8)
+      )
+      zip.closeEntry()
+
+      zip.putNextEntry(ZipEntry("images/../evil.jpg"))
+      zip.write(byteArrayOf(1, 2, 3))
+      zip.closeEntry()
+    }
+
+    val preview = RegistryBackupManager.readBackupZip(ByteArrayInputStream(zipBuffer.toByteArray()))
+    assertTrue(preview.photoBytesByName.isEmpty())
+    assertEquals(0, preview.photoCount)
+  }
 }
+
