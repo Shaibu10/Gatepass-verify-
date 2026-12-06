@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
@@ -271,6 +272,7 @@ fun VehicleDetailDialog(
   onEdit: (VehicleRecord) -> Unit,
   onDelete: (VehicleRecord) -> Unit,
   onViewImage: (VehicleRecord) -> Unit,
+  onPrintPass: (VehicleRecord) -> Unit = {},
   onOpenAdmin: () -> Unit,
 ) {
   var confirmDelete by remember { mutableStateOf(false) }
@@ -358,6 +360,15 @@ fun VehicleDetailDialog(
     confirmButton = {
       if (isAdminUnlocked) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedButton(onClick = { onPrintPass(record) }) {
+            Icon(
+              imageVector = Icons.Filled.Print,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Print")
+          }
           OutlinedButton(onClick = { onEdit(record) }) {
             Icon(
               imageVector = Icons.Filled.Edit,
@@ -378,8 +389,19 @@ fun VehicleDetailDialog(
           }
         }
       } else {
-        Button(onClick = onOpenAdmin) {
-          Text("Manage in Admin")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedButton(onClick = { onPrintPass(record) }) {
+            Icon(
+              imageVector = Icons.Filled.Print,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Print Pass")
+          }
+          Button(onClick = onOpenAdmin) {
+            Text("Manage in Admin")
+          }
         }
       }
     },

@@ -31,17 +31,22 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -91,14 +96,23 @@ fun RegistryScreen(
   records: List<VehicleRecord>,
   stats: RegistryStats,
   filterState: RegistryFilterState,
+  availableVehicleTypes: List<String>,
+  selectedRecordIds: Set<Long>,
   onSearchQueryChange: (String) -> Unit,
   onSearchFieldChange: (SearchFieldFilter) -> Unit,
   onStatusFilterChange: (StatusFilter) -> Unit,
   onPhotoFilterChange: (PhotoFilter) -> Unit,
+  onVehicleTypeFilterChange: (String?) -> Unit,
   onExpirationDateChange: (String?) -> Unit,
   onDateFilterModeChange: (DateFilterMode) -> Unit,
   onSortOrderChange: (SortOrder) -> Unit,
   onClearFilters: () -> Unit,
+  onToggleRecordSelection: (Long) -> Unit,
+  onSelectAllFiltered: () -> Unit,
+  onClearSelection: () -> Unit,
+  onPrintFilteredPasses: () -> Unit,
+  onPrintSelectedPasses: () -> Unit,
+  onExportTablePdf: () -> Unit,
   onRecordClick: (VehicleRecord) -> Unit,
   onViewImageClick: (VehicleRecord) -> Unit,
   onOpenAdminClick: () -> Unit,
@@ -108,6 +122,8 @@ fun RegistryScreen(
   var showExpDatePicker by remember { mutableStateOf(false) }
   var showSortMenu by remember { mutableStateOf(false) }
   var showGalleryGrid by rememberSaveable { mutableStateOf(false) }
+  var selectionMode by rememberSaveable { mutableStateOf(false) }
+  val isSelecting = selectionMode || selectedRecordIds.isNotEmpty()
 
   if (showExpDatePicker) {
     val initialMillis =
@@ -370,6 +386,159 @@ fun RegistryScreen(
             )
           }
         }
+
+        // Vehicle Type Filter + Pass Printing Actions Row
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ) {
+          FilterChip(
+            selected = isSelecting,
+            onClick = {
+              if (isSelecting) {
+                selectionMode = false
+                onClearSelection()
+              } else {
+                selectionMode = true
+              }
+            },
+            label = {
+              Text(
+                if (selectedRecordIds.isNotEmpty()) "Select (${selectedRecordIds.size})"
+                else "Select Passes"
+              )
+            },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.CheckBox,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.testTag("registry_toggle_select_button"),
+          )
+
+          Button(
+            onClick = onPrintFilteredPasses,
+            enabled = records.isNotEmpty(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("registry_print_filtered_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Print,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Print Filtered (${records.size})")
+          }
+
+          OutlinedButton(
+            onClick = onExportTablePdf,
+            enabled = stats.total > 0,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("registry_export_table_pdf_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.PictureAsPdf,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Export All PDF")
+          }
+
+          if (availableVehicleTypes.isNotEmpty()) {
+            FilterChip(
+              selected = filterState.vehicleTypeFilter == null,
+              onClick = { onVehicleTypeFilterChange(null) },
+              label = { Text("All Types") },
+              modifier = Modifier.testTag("vehicle_type_filter_all"),
+            )
+            availableVehicleTypes.forEach { type ->
+              FilterChip(
+                selected = filterState.vehicleTypeFilter.equals(type, ignoreCase = true),
+                onClick = {
+                  val next =
+                    if (filterState.vehicleTypeFilter.equals(type, ignoreCase = true)) null
+                    else type
+                  onVehicleTypeFilterChange(next)
+                },
+                label = { Text(type) },
+                modifier = Modifier.testTag("vehicle_type_filter_${type.lowercase()}"),
+              )
+            }
+          }
+        }
+
+        if (isSelecting && records.isNotEmpty()) {
+          Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth().testTag("registry_bulk_print_bar"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "${selectedRecordIds.size} pass(es) selected",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                  text = "Tap vehicles below to select passes for printing",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                )
+              }
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                TextButton(
+                  onClick = onSelectAllFiltered,
+                  modifier = Modifier.testTag("registry_select_all_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.DoneAll,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("All (${records.size})")
+                }
+                if (selectedRecordIds.isNotEmpty()) {
+                  TextButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.testTag("registry_clear_selection_button"),
+                  ) {
+                    Text("Clear")
+                  }
+                }
+                Button(
+                  onClick = onPrintSelectedPasses,
+                  enabled = selectedRecordIds.isNotEmpty(),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("registry_print_selected_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Print,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Print (${selectedRecordIds.size})")
+                }
+              }
+            }
+          }
+        }
       }
 
       // Records List, Vehicle Photo Gallery, or Empty State
@@ -378,7 +547,8 @@ fun RegistryScreen(
           filterState.searchQuery.isNotBlank() ||
             filterState.expirationDateFilterIso != null ||
             filterState.statusFilter != StatusFilter.ALL ||
-            filterState.photoFilter != PhotoFilter.ALL
+            filterState.photoFilter != PhotoFilter.ALL ||
+            !filterState.vehicleTypeFilter.isNullOrBlank()
 
         Box(
           contentAlignment = Alignment.Center,
@@ -444,9 +614,15 @@ fun RegistryScreen(
           modifier = Modifier.fillMaxSize().testTag("registry_gallery_grid"),
         ) {
           gridItems(records, key = { it.id }) { record ->
+            val selected = record.id in selectedRecordIds
             VehicleGalleryCard(
               record = record,
-              onImageClick = { onViewImageClick(record) },
+              isSelectionMode = isSelecting,
+              isSelected = selected,
+              onToggleSelect = { onToggleRecordSelection(record.id) },
+              onImageClick = {
+                if (isSelecting) onToggleRecordSelection(record.id) else onViewImageClick(record)
+              },
               onDetailsClick = { onRecordClick(record) },
             )
           }
@@ -458,10 +634,18 @@ fun RegistryScreen(
           modifier = Modifier.fillMaxSize().testTag("registry_list"),
         ) {
           items(records, key = { it.id }) { record ->
+            val selected = record.id in selectedRecordIds
             VehicleRegistryItemCard(
               record = record,
-              onClick = { onRecordClick(record) },
-              onImageClick = { onViewImageClick(record) },
+              isSelectionMode = isSelecting,
+              isSelected = selected,
+              onToggleSelect = { onToggleRecordSelection(record.id) },
+              onClick = {
+                if (isSelecting) onToggleRecordSelection(record.id) else onRecordClick(record)
+              },
+              onImageClick = {
+                if (isSelecting) onToggleRecordSelection(record.id) else onViewImageClick(record)
+              },
             )
           }
         }
@@ -473,6 +657,9 @@ fun RegistryScreen(
 @Composable
 private fun VehicleGalleryCard(
   record: VehicleRecord,
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  onToggleSelect: () -> Unit,
   onImageClick: () -> Unit,
   onDetailsClick: () -> Unit,
 ) {
@@ -491,14 +678,16 @@ private fun VehicleGalleryCard(
     colors =
       CardDefaults.cardColors(
         containerColor =
-          if (status == PassStatus.EXPIRED) statusColors.expiredBg.copy(alpha = 0.35f)
+          if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+          else if (status == PassStatus.EXPIRED) statusColors.expiredBg.copy(alpha = 0.35f)
           else MaterialTheme.colorScheme.surfaceContainerLow,
       ),
     border =
       BorderStroke(
-        width = if (status == PassStatus.EXPIRED) 1.5.dp else 1.dp,
+        width = if (isSelected || status == PassStatus.EXPIRED) 2.dp else 1.dp,
         color =
-          if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
+          if (isSelected) MaterialTheme.colorScheme.primary
+          else if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
           else MaterialTheme.colorScheme.outlineVariant,
       ),
     modifier = Modifier.fillMaxWidth().testTag("vehicle_gallery_card_${record.id}"),
@@ -536,6 +725,20 @@ private fun VehicleGalleryCard(
             color = Color.White,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
           )
+        }
+
+        if (isSelectionMode) {
+          Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+          ) {
+            Checkbox(
+              checked = isSelected,
+              onCheckedChange = { onToggleSelect() },
+              modifier = Modifier.size(32.dp),
+            )
+          }
         }
       }
 
@@ -599,6 +802,9 @@ private fun VehicleGalleryCard(
 @Composable
 private fun VehicleRegistryItemCard(
   record: VehicleRecord,
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  onToggleSelect: () -> Unit,
   onClick: () -> Unit,
   onImageClick: () -> Unit,
 ) {
@@ -611,7 +817,9 @@ private fun VehicleRegistryItemCard(
       PassStatus.EXPIRED -> statusColors.expiredAccent
     }
   val containerColor =
-    if (status == PassStatus.EXPIRED) {
+    if (isSelected) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    } else if (status == PassStatus.EXPIRED) {
       statusColors.expiredBg.copy(alpha = 0.45f)
     } else {
       MaterialTheme.colorScheme.surfaceContainerLow
@@ -623,9 +831,10 @@ private fun VehicleRegistryItemCard(
     colors = CardDefaults.cardColors(containerColor = containerColor),
     border =
       BorderStroke(
-        width = if (status == PassStatus.EXPIRED) 1.5.dp else 1.dp,
+        width = if (isSelected || status == PassStatus.EXPIRED) 2.dp else 1.dp,
         color =
-          if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
+          if (isSelected) MaterialTheme.colorScheme.primary
+          else if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
           else MaterialTheme.colorScheme.outlineVariant,
       ),
     modifier = Modifier.fillMaxWidth().testTag("vehicle_card_${record.id}"),
@@ -640,6 +849,18 @@ private fun VehicleRegistryItemCard(
             .fillMaxHeight()
             .background(accentColor),
       )
+      if (isSelectionMode) {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier.fillMaxHeight().padding(start = 6.dp),
+        ) {
+          Checkbox(
+            checked = isSelected,
+            onCheckedChange = { onToggleSelect() },
+            modifier = Modifier.testTag("select_vehicle_checkbox_${record.id}"),
+          )
+        }
+      }
 
       Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),

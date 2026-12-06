@@ -120,7 +120,7 @@ fun PassStickerCard(
         Spacer(modifier = Modifier.width(14.dp))
 
         Column(
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
           modifier = Modifier.weight(1f),
         ) {
           Surface(
@@ -143,20 +143,10 @@ fun PassStickerCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
           )
-          Text(
-            text = "License: ${record.driverLicenseNumber}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Text(
-            text = record.internalRegCode,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-          )
         }
       }
 
-      // Gold Pass Type & Expiration Strip (inspired by attached sticker)
+      // Gold Pass Type & Expiration Strip
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -186,23 +176,6 @@ fun PassStickerCard(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
           )
         }
-      }
-
-      // Encoded QR String preview
-      Box(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-      ) {
-        Text(
-          text = "QR: $qrText",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
       }
     }
   }

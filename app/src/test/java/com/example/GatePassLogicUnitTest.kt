@@ -4,9 +4,12 @@ import com.example.data.VehicleRecord
 import com.example.util.AdminAuth
 import com.example.util.CsvDriverImporter
 import com.example.util.DateUtils
+import com.example.util.PassPrintLayout
+import com.example.util.PassPrintManager
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
 import com.example.util.RegistryBackupManager
+import com.example.util.RegistryPdfExporter
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -225,6 +228,118 @@ class GatePassLogicUnitTest {
     val preview = RegistryBackupManager.readBackupZip(ByteArrayInputStream(zipBuffer.toByteArray()))
     assertTrue(preview.photoBytesByName.isEmpty())
     assertEquals(0, preview.photoCount)
+  }
+
+  @Test
+  fun `pass print page count matches selected sheet layout`() {
+    assertEquals(0, PassPrintManager.calculatePageCount(0, PassPrintLayout.GRID_2X3))
+    assertEquals(1, PassPrintManager.calculatePageCount(1, PassPrintLayout.GRID_2X3))
+    assertEquals(1, PassPrintManager.calculatePageCount(6, PassPrintLayout.GRID_2X3))
+    assertEquals(2, PassPrintManager.calculatePageCount(7, PassPrintLayout.GRID_2X3))
+    assertEquals(2, PassPrintManager.calculatePageCount(5, PassPrintLayout.GRID_2X2))
+    assertEquals(3, PassPrintManager.calculatePageCount(3, PassPrintLayout.SINGLE_1X1))
+  }
+
+  @Test
+  fun `pass print grid bounds stay within A4 page and never overlap`() {
+    PassPrintLayout.entries.forEach { layout ->
+      val rects =
+        PassPrintManager.calculatePassGridRects(
+          pageWidth = PassPrintManager.A4_WIDTH_PT.toFloat(),
+          pageHeight = PassPrintManager.A4_HEIGHT_PT.toFloat(),
+          layout = layout,
+        )
+      assertEquals(layout.passesPerPage, rects.size)
+      rects.forEach { rect ->
+        assertTrue(rect.left >= 0f)
+        assertTrue(rect.top >= 0f)
+        assertTrue(rect.right <= PassPrintManager.A4_WIDTH_PT.toFloat())
+        assertTrue(rect.bottom <= PassPrintManager.A4_HEIGHT_PT.toFloat())
+        assertTrue(rect.width > 100f)
+        assertTrue(rect.height > 80f)
+      }
+      for (i in rects.indices) {
+        for (j in i + 1 until rects.size) {
+          val a = rects[i]
+          val b = rects[j]
+          val overlaps = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+          assertFalse("Cells $i and $j overlapped in layout $layout", overlaps)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `pdf exporter groups vehicles by type and sorts each group by date`() {
+    val sampleRecords =
+      listOf(
+        VehicleRecord(
+          id = 1L,
+          driverName = "Kwame Late",
+          licensePlate = "GR 200-22",
+          licensePlateNormalized = "GR20022",
+          registrationDateIso = "2026-12-01",
+          expirationDateIso = "2027-12-01",
+          driverLicenseNumber = "DL-1",
+          driverLicenseNormalized = "DL1",
+          phoneNumber = "0240000001",
+          stationLocation = "Main Gate",
+          internalRegCode = "UMAT-1",
+          vehicleType = "Sedan",
+          vehicleImagePath = "/tmp/ignored.jpg",
+        ),
+        VehicleRecord(
+          id = 2L,
+          driverName = "Ama Bike",
+          licensePlate = "GR 100-22",
+          licensePlateNormalized = "GR10022",
+          registrationDateIso = "2026-08-15",
+          expirationDateIso = "2027-08-15",
+          driverLicenseNumber = "DL-2",
+          driverLicenseNormalized = "DL2",
+          phoneNumber = "0240000002",
+          stationLocation = "South Gate",
+          internalRegCode = "UMAT-2",
+          vehicleType = "Motorbike",
+        ),
+        VehicleRecord(
+          id = 3L,
+          driverName = "Kofi Early",
+          licensePlate = "AS 300-22",
+          licensePlateNormalized = "AS30022",
+          registrationDateIso = "2026-03-10",
+          expirationDateIso = "2027-03-10",
+          driverLicenseNumber = "DL-3",
+          driverLicenseNormalized = "DL3",
+          phoneNumber = "0240000003",
+          stationLocation = "Main Gate",
+          internalRegCode = "UMAT-3",
+          vehicleType = "Sedan",
+        ),
+        VehicleRecord(
+          id = 4L,
+          driverName = "Yaw Early Bike",
+          licensePlate = "WR 050-21",
+          licensePlateNormalized = "WR05021",
+          registrationDateIso = "2026-01-05",
+          expirationDateIso = "2027-01-05",
+          driverLicenseNumber = "DL-4",
+          driverLicenseNormalized = "DL4",
+          phoneNumber = "0240000004",
+          stationLocation = "Main Gate",
+          internalRegCode = "UMAT-4",
+          vehicleType = "Motorbike",
+        ),
+      )
+
+    val groups = RegistryPdfExporter.groupAndSortRecords(sampleRecords)
+    assertEquals(2, groups.size)
+    assertEquals("Motorbike", groups[0].vehicleType)
+    assertEquals(listOf("2026-01-05", "2026-08-15"), groups[0].records.map { it.registrationDateIso })
+    assertEquals("Sedan", groups[1].vehicleType)
+    assertEquals(listOf("2026-03-10", "2026-12-01"), groups[1].records.map { it.registrationDateIso })
+
+    assertTrue(RegistryPdfExporter.groupAndSortRecords(emptyList()).isEmpty())
   }
 }
 

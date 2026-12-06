@@ -34,10 +34,12 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -57,6 +61,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,13 +116,21 @@ fun AdminDashboardScreen(
   records: List<VehicleRecord>,
   stats: RegistryStats,
   filterState: RegistryFilterState,
+  availableVehicleTypes: List<String>,
+  selectedRecordIds: Set<Long>,
   onUnlock: (String) -> Boolean,
   onClearAuthError: () -> Unit,
   onLock: () -> Unit,
   onSearchQueryChange: (String) -> Unit,
   onStatusFilterChange: (StatusFilter) -> Unit,
+  onVehicleTypeFilterChange: (String?) -> Unit,
   onExpirationDateChange: (String?) -> Unit,
   onClearFilters: () -> Unit,
+  onToggleRecordSelection: (Long) -> Unit,
+  onSelectAllFiltered: () -> Unit,
+  onClearSelection: () -> Unit,
+  onPrintFilteredPasses: () -> Unit,
+  onPrintSelectedPasses: () -> Unit,
   onCreateDriver: () -> Unit,
   onEditDriver: (VehicleRecord) -> Unit,
   onRenewDriver: (VehicleRecord) -> Unit,
@@ -126,6 +139,7 @@ fun AdminDashboardScreen(
   onViewImage: (VehicleRecord) -> Unit,
   onImportCsv: () -> Unit,
   onExportCsv: () -> Unit,
+  onExportTablePdf: () -> Unit,
   onCreateBackupZip: () -> Unit,
   onRestoreBackupZip: () -> Unit,
   isBackupBusy: Boolean,
@@ -147,6 +161,8 @@ fun AdminDashboardScreen(
   var pendingDeleteRecord by remember { mutableStateOf<VehicleRecord?>(null) }
   var showPurgeConfirm by remember { mutableStateOf(false) }
   var showExpDatePicker by remember { mutableStateOf(false) }
+  var selectionMode by rememberSaveable { mutableStateOf(false) }
+  val isSelecting = selectionMode || selectedRecordIds.isNotEmpty()
 
   pendingDeleteRecord?.let { target ->
     AlertDialog(
@@ -398,6 +414,45 @@ fun AdminDashboardScreen(
             Spacer(modifier = Modifier.width(6.dp))
             Text("Export CSV")
           }
+          OutlinedButton(
+            onClick = onExportTablePdf,
+            enabled = stats.total > 0,
+            modifier = Modifier.testTag("admin_export_pdf_button"),
+          ) {
+            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Export PDF Table")
+          }
+          OutlinedButton(
+            onClick = onPrintFilteredPasses,
+            enabled = records.isNotEmpty(),
+            modifier = Modifier.testTag("admin_print_filtered_button"),
+          ) {
+            Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Print Filtered (${records.size})")
+          }
+          FilterChip(
+            selected = isSelecting,
+            onClick = {
+              if (isSelecting) {
+                selectionMode = false
+                onClearSelection()
+              } else {
+                selectionMode = true
+              }
+            },
+            label = {
+              Text(
+                if (selectedRecordIds.isNotEmpty()) "Selected (${selectedRecordIds.size})"
+                else "Select to Print"
+              )
+            },
+            leadingIcon = {
+              Icon(Icons.Filled.CheckBox, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            modifier = Modifier.testTag("admin_toggle_select_button"),
+          )
           if (stats.expired > 0) {
             OutlinedButton(
               onClick = { showPurgeConfirm = true },
@@ -548,12 +603,103 @@ fun AdminDashboardScreen(
               )
             }
 
+            if (availableVehicleTypes.isNotEmpty()) {
+              FilterChip(
+                selected = filterState.vehicleTypeFilter == null,
+                onClick = { onVehicleTypeFilterChange(null) },
+                label = { Text("All Types") },
+              )
+              availableVehicleTypes.forEach { type ->
+                FilterChip(
+                  selected = filterState.vehicleTypeFilter.equals(type, ignoreCase = true),
+                  onClick = {
+                    val next =
+                      if (filterState.vehicleTypeFilter.equals(type, ignoreCase = true)) null
+                      else type
+                    onVehicleTypeFilterChange(next)
+                  },
+                  label = { Text(type) },
+                )
+              }
+            }
+
             if (filterState.searchQuery.isNotBlank() ||
               filterState.expirationDateFilterIso != null ||
-              filterState.statusFilter != StatusFilter.ALL
+              filterState.statusFilter != StatusFilter.ALL ||
+              !filterState.vehicleTypeFilter.isNullOrBlank()
             ) {
               TextButton(onClick = onClearFilters) {
                 Text("Reset Filters")
+              }
+            }
+          }
+        }
+      }
+
+      if (isSelecting && records.isNotEmpty()) {
+        item {
+          Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth().testTag("admin_bulk_print_bar"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "${selectedRecordIds.size} pass(es) selected for printing",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                  text = "Use checkboxes below to pick passes to print and issue out",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                )
+              }
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                TextButton(
+                  onClick = onSelectAllFiltered,
+                  modifier = Modifier.testTag("admin_select_all_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.DoneAll,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("All (${records.size})")
+                }
+                if (selectedRecordIds.isNotEmpty()) {
+                  TextButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.testTag("admin_clear_selection_button"),
+                  ) {
+                    Text("Clear")
+                  }
+                }
+                Button(
+                  onClick = onPrintSelectedPasses,
+                  enabled = selectedRecordIds.isNotEmpty(),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("admin_print_selected_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Print,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Print (${selectedRecordIds.size})")
+                }
               }
             }
           }
@@ -602,8 +748,12 @@ fun AdminDashboardScreen(
         }
       } else {
         items(records, key = { it.id }) { record ->
+          val isSelected = record.id in selectedRecordIds
           AdminCrudVehicleCard(
             record = record,
+            isSelectionMode = isSelecting,
+            isSelected = isSelected,
+            onToggleSelect = { onToggleRecordSelection(record.id) },
             onViewPass = { onViewPass(record) },
             onViewImage = { onViewImage(record) },
             onEdit = { onEditDriver(record) },
@@ -798,6 +948,9 @@ private fun AdminStatTile(
 @Composable
 private fun AdminCrudVehicleCard(
   record: VehicleRecord,
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  onToggleSelect: () -> Unit,
   onViewPass: () -> Unit,
   onViewImage: () -> Unit,
   onEdit: () -> Unit,
@@ -818,14 +971,16 @@ private fun AdminCrudVehicleCard(
     colors =
       CardDefaults.cardColors(
         containerColor =
-          if (status == PassStatus.EXPIRED) statusColors.expiredBg.copy(alpha = 0.35f)
+          if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+          else if (status == PassStatus.EXPIRED) statusColors.expiredBg.copy(alpha = 0.35f)
           else MaterialTheme.colorScheme.surfaceContainerLow,
       ),
     border =
       BorderStroke(
-        width = if (status == PassStatus.EXPIRED) 1.5.dp else 1.dp,
+        width = if (isSelected || status == PassStatus.EXPIRED) 2.dp else 1.dp,
         color =
-          if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
+          if (isSelected) MaterialTheme.colorScheme.primary
+          else if (status == PassStatus.EXPIRED) accentColor.copy(alpha = 0.7f)
           else MaterialTheme.colorScheme.outlineVariant,
       ),
     modifier = Modifier.fillMaxWidth().testTag("admin_vehicle_card_${record.id}"),
@@ -838,6 +993,19 @@ private fun AdminCrudVehicleCard(
             .fillMaxHeight()
             .background(accentColor),
       )
+
+      if (isSelectionMode) {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier.fillMaxHeight().padding(start = 6.dp),
+        ) {
+          Checkbox(
+            checked = isSelected,
+            onCheckedChange = { onToggleSelect() },
+            modifier = Modifier.testTag("admin_select_checkbox_${record.id}"),
+          )
+        }
+      }
 
       Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),

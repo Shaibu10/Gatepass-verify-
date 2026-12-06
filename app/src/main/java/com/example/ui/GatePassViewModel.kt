@@ -15,9 +15,12 @@ import com.example.util.BackupArchivePreview
 import com.example.util.CsvDriverImporter
 import com.example.util.CsvParseResult
 import com.example.util.DateUtils
+import com.example.util.PassPrintLayout
+import com.example.util.PassPrintManager
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
 import com.example.util.RegistryBackupManager
+import com.example.util.RegistryPdfExporter
 import com.example.util.RestoreMode
 import com.example.util.RestoreOutcome
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +86,7 @@ data class RegistryFilterState(
   val searchField: SearchFieldFilter = SearchFieldFilter.ALL,
   val statusFilter: StatusFilter = StatusFilter.ALL,
   val photoFilter: PhotoFilter = PhotoFilter.ALL,
+  val vehicleTypeFilter: String? = null,
   val expirationDateFilterIso: String? = null,
   val dateFilterMode: DateFilterMode = DateFilterMode.EXACT_DATE,
   val sortOrder: SortOrder = SortOrder.SOONEST_EXPIRY,
@@ -151,6 +155,21 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
         initialValue = RegistryStats(),
       )
 
+  val availableVehicleTypes: StateFlow<List<String>> =
+    allRecords
+      .combine(MutableStateFlow(Unit)) { records, _ ->
+        records
+          .map { it.vehicleType.trim() }
+          .filter { it.isNotEmpty() }
+          .distinctBy { it.lowercase() }
+          .sorted()
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+      )
+
   val filteredRecords: StateFlow<List<VehicleRecord>> =
     combine(allRecords, _filterState) { records, filter ->
       val today = DateUtils.todayIso()
@@ -212,7 +231,11 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
               PhotoFilter.NO_PHOTO -> record.vehicleImagePath.isNullOrBlank()
             }
 
-          matchesStatus && matchesExpDate && matchesQuery && matchesPhoto
+          val matchesVehicleType =
+            filter.vehicleTypeFilter.isNullOrBlank() ||
+              record.vehicleType.equals(filter.vehicleTypeFilter, ignoreCase = true)
+
+          matchesStatus && matchesExpDate && matchesQuery && matchesPhoto && matchesVehicleType
         }
         .let { filtered ->
           when (filter.sortOrder) {
@@ -253,6 +276,15 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
 
   private val _isBackupBusy = MutableStateFlow(false)
   val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
+  private val _selectedRecordIds = MutableStateFlow<Set<Long>>(emptySet())
+  val selectedRecordIds: StateFlow<Set<Long>> = _selectedRecordIds.asStateFlow()
+
+  private val _pendingPrintRecords = MutableStateFlow<List<VehicleRecord>?>(null)
+  val pendingPrintRecords: StateFlow<List<VehicleRecord>?> = _pendingPrintRecords.asStateFlow()
+
+  private val _isPrintExportBusy = MutableStateFlow(false)
+  val isPrintExportBusy: StateFlow<Boolean> = _isPrintExportBusy.asStateFlow()
 
   private val _snackbarMessage = MutableStateFlow<String?>(null)
   val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -452,6 +484,10 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
     _filterState.update { it.copy(photoFilter = photoFilter) }
   }
 
+  fun updateVehicleTypeFilter(vehicleType: String?) {
+    _filterState.update { it.copy(vehicleTypeFilter = vehicleType) }
+  }
+
   fun updateExpirationDateFilter(isoDate: String?) {
     _filterState.update { it.copy(expirationDateFilterIso = isoDate) }
   }
@@ -466,6 +502,125 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
 
   fun clearAllFilters() {
     _filterState.value = RegistryFilterState()
+  }
+
+  fun toggleRecordSelection(recordId: Long) {
+    _selectedRecordIds.update { current ->
+      if (recordId in current) current - recordId else current + recordId
+    }
+  }
+
+  fun selectAllFiltered() {
+    val filteredIds = filteredRecords.value.map { it.id }
+    _selectedRecordIds.update { current -> current + filteredIds }
+  }
+
+  fun clearRecordSelection() {
+    _selectedRecordIds.value = emptySet()
+  }
+
+  fun openPrintPreviewForRecords(records: List<VehicleRecord>) {
+    if (records.isEmpty()) {
+      _snackbarMessage.value = "No vehicle passes selected to print"
+      return
+    }
+    _pendingPrintRecords.value = records
+  }
+
+  fun openPrintPreviewForFiltered() {
+    val list = filteredRecords.value
+    if (list.isEmpty()) {
+      _snackbarMessage.value = "No filtered vehicles available to print"
+      return
+    }
+    _pendingPrintRecords.value = list
+  }
+
+  fun openPrintPreviewForSelected() {
+    val selectedIds = _selectedRecordIds.value
+    if (selectedIds.isEmpty()) {
+      _snackbarMessage.value = "Select one or more vehicles to print passes"
+      return
+    }
+    val orderedFromFiltered = filteredRecords.value.filter { it.id in selectedIds }
+    val seenIds = orderedFromFiltered.map { it.id }.toSet()
+    val extraSelected = allRecords.value.filter { it.id in selectedIds && it.id !in seenIds }
+    val combined = orderedFromFiltered + extraSelected
+    if (combined.isEmpty()) {
+      _selectedRecordIds.value = emptySet()
+      _snackbarMessage.value = "Selected records are no longer available"
+      return
+    }
+    _pendingPrintRecords.value = combined
+  }
+
+  fun dismissPrintPreview() {
+    _pendingPrintRecords.value = null
+  }
+
+  fun exportPassesPdf(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    records: List<VehicleRecord>,
+    layout: PassPrintLayout,
+  ) {
+    if (records.isEmpty()) return
+    viewModelScope.launch {
+      _isPrintExportBusy.value = true
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+              PassPrintManager.writePassesPdf(
+                records = records,
+                layout = layout,
+                outputStream = out,
+                issuedDateIso = DateUtils.todayIso(),
+              )
+            } ?: error("Unable to open PDF destination")
+          }
+        }
+      _isPrintExportBusy.value = false
+      result
+        .onSuccess { pageCount ->
+          _pendingPrintRecords.value = null
+          _snackbarMessage.value =
+            "Saved ${records.size} vehicle pass(es) across $pageCount PDF page(s)"
+        }
+        .onFailure { err ->
+          _snackbarMessage.value =
+            "PDF export failed: ${err.localizedMessage ?: "Unknown error"}"
+        }
+    }
+  }
+
+  fun exportAllRecordsTablePdf(contentResolver: ContentResolver, uri: Uri) {
+    viewModelScope.launch {
+      _isPrintExportBusy.value = true
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            val snapshot = repository.getAllRecordsSnapshot()
+            contentResolver.openOutputStream(uri)?.use { out ->
+              RegistryPdfExporter.writeRegistryTablePdf(
+                records = snapshot,
+                outputStream = out,
+                exportedDateIso = DateUtils.todayIso(),
+              )
+            } ?: error("Unable to open PDF destination")
+          }
+        }
+      _isPrintExportBusy.value = false
+      result
+        .onSuccess { summary ->
+          _snackbarMessage.value =
+            "Exported ${summary.recordCount} vehicle(s) across ${summary.groupCount} type(s) (${summary.pageCount} PDF page(s))"
+        }
+        .onFailure { err ->
+          _snackbarMessage.value =
+            "PDF table export failed: ${err.localizedMessage ?: "Unknown error"}"
+        }
+    }
   }
 
   fun parseCsvFromUri(contentResolver: ContentResolver, uri: Uri) {

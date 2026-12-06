@@ -69,6 +69,7 @@ import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CsvGuideDialog
 import com.example.ui.screens.CsvOutcomeDialog
 import com.example.ui.screens.CsvPreviewImportDialog
+import com.example.ui.screens.PrintPassesDialog
 import com.example.ui.screens.RegisterFormScreen
 import com.example.ui.screens.RegistryScreen
 import com.example.ui.screens.RestoreBackupPreviewDialog
@@ -77,6 +78,8 @@ import com.example.ui.screens.VehicleDetailDialog
 import com.example.ui.screens.VerifyScreen
 import com.example.ui.theme.GatePassTheme
 import com.example.util.DateUtils
+import com.example.util.PassPrintLayout
+import com.example.util.PassPrintManager
 
 const val ROUTE_VERIFY = "verify"
 const val ROUTE_REGISTRY = "registry"
@@ -108,6 +111,10 @@ fun GatePassApp(
   val stats by viewModel.registryStats.collectAsStateWithLifecycle()
   val filteredRecords by viewModel.filteredRecords.collectAsStateWithLifecycle()
   val filterState by viewModel.filterState.collectAsStateWithLifecycle()
+  val availableVehicleTypes by viewModel.availableVehicleTypes.collectAsStateWithLifecycle()
+  val selectedRecordIds by viewModel.selectedRecordIds.collectAsStateWithLifecycle()
+  val pendingPrintRecords by viewModel.pendingPrintRecords.collectAsStateWithLifecycle()
+  val isPrintExportBusy by viewModel.isPrintExportBusy.collectAsStateWithLifecycle()
   val isAdminUnlocked by viewModel.isAdminUnlocked.collectAsStateWithLifecycle()
   val adminAuthError by viewModel.adminAuthError.collectAsStateWithLifecycle()
   val verificationResult by viewModel.verificationResult.collectAsStateWithLifecycle()
@@ -124,6 +131,7 @@ fun GatePassApp(
   var selectedDetailRecord by remember { mutableStateOf<VehicleRecord?>(null) }
   var selectedImageRecord by remember { mutableStateOf<VehicleRecord?>(null) }
   var formPrefill by remember { mutableStateOf(RegistrationPrefill()) }
+  var pendingPdfExport by remember { mutableStateOf<Pair<List<VehicleRecord>, PassPrintLayout>?>(null) }
 
   val csvOpenLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -157,6 +165,27 @@ fun GatePassApp(
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
       if (uri != null) {
         viewModel.parseBackupZipFromUri(context.contentResolver, uri)
+      }
+    }
+
+  val pdfPassExportLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+      val payload = pendingPdfExport
+      pendingPdfExport = null
+      if (uri != null && payload != null) {
+        viewModel.exportPassesPdf(
+          contentResolver = context.contentResolver,
+          uri = uri,
+          records = payload.first,
+          layout = payload.second,
+        )
+      }
+    }
+
+  val registryTablePdfExportLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+      if (uri != null) {
+        viewModel.exportAllRecordsTablePdf(context.contentResolver, uri)
       }
     }
 
@@ -253,6 +282,30 @@ fun GatePassApp(
     )
   }
 
+  pendingPrintRecords?.let { printRecords ->
+    PrintPassesDialog(
+      records = printRecords,
+      isBusy = isPrintExportBusy,
+      onPrintNow = { recordsToPrint, layout ->
+        val started =
+          PassPrintManager.printPasses(
+            context = context,
+            records = recordsToPrint,
+            layout = layout,
+          )
+        viewModel.dismissPrintPreview()
+        if (!started) {
+          viewModel.showMessage("Print service is unavailable on this device")
+        }
+      },
+      onSavePdf = { recordsToSave, layout ->
+        pendingPdfExport = recordsToSave to layout
+        pdfPassExportLauncher.launch("gatepass_vehicle_passes_${DateUtils.todayIso()}.pdf")
+      },
+      onDismiss = { viewModel.dismissPrintPreview() },
+    )
+  }
+
   selectedDetailRecord?.let { detail ->
     VehicleDetailDialog(
       record = detail,
@@ -273,6 +326,10 @@ fun GatePassApp(
       onViewImage = { record ->
         selectedDetailRecord = null
         selectedImageRecord = record
+      },
+      onPrintPass = { record ->
+        selectedDetailRecord = null
+        viewModel.openPrintPreviewForRecords(listOf(record))
       },
       onOpenAdmin = {
         selectedDetailRecord = null
@@ -510,14 +567,27 @@ fun GatePassApp(
               records = filteredRecords,
               stats = stats,
               filterState = filterState,
+              availableVehicleTypes = availableVehicleTypes,
+              selectedRecordIds = selectedRecordIds,
               onSearchQueryChange = { viewModel.updateSearchQuery(it) },
               onSearchFieldChange = { viewModel.updateSearchField(it) },
               onStatusFilterChange = { viewModel.updateStatusFilter(it) },
               onPhotoFilterChange = { viewModel.updatePhotoFilter(it) },
+              onVehicleTypeFilterChange = { viewModel.updateVehicleTypeFilter(it) },
               onExpirationDateChange = { viewModel.updateExpirationDateFilter(it) },
               onDateFilterModeChange = { viewModel.updateDateFilterMode(it) },
               onSortOrderChange = { viewModel.updateSortOrder(it) },
               onClearFilters = { viewModel.clearAllFilters() },
+              onToggleRecordSelection = { viewModel.toggleRecordSelection(it) },
+              onSelectAllFiltered = { viewModel.selectAllFiltered() },
+              onClearSelection = { viewModel.clearRecordSelection() },
+              onPrintFilteredPasses = { viewModel.openPrintPreviewForFiltered() },
+              onPrintSelectedPasses = { viewModel.openPrintPreviewForSelected() },
+              onExportTablePdf = {
+                registryTablePdfExportLauncher.launch(
+                  "gatepass_vehicle_registry_${DateUtils.todayIso()}.pdf"
+                )
+              },
               onRecordClick = { record -> selectedDetailRecord = record },
               onViewImageClick = { record -> selectedImageRecord = record },
               onOpenAdminClick = { navigateToTab(ROUTE_ADMIN) },
@@ -532,13 +602,21 @@ fun GatePassApp(
               records = filteredRecords,
               stats = stats,
               filterState = filterState,
+              availableVehicleTypes = availableVehicleTypes,
+              selectedRecordIds = selectedRecordIds,
               onUnlock = { code -> viewModel.unlockAdmin(code) },
               onClearAuthError = { viewModel.clearAdminAuthError() },
               onLock = { viewModel.lockAdmin() },
               onSearchQueryChange = { viewModel.updateSearchQuery(it) },
               onStatusFilterChange = { viewModel.updateStatusFilter(it) },
+              onVehicleTypeFilterChange = { viewModel.updateVehicleTypeFilter(it) },
               onExpirationDateChange = { viewModel.updateExpirationDateFilter(it) },
               onClearFilters = { viewModel.clearAllFilters() },
+              onToggleRecordSelection = { viewModel.toggleRecordSelection(it) },
+              onSelectAllFiltered = { viewModel.selectAllFiltered() },
+              onClearSelection = { viewModel.clearRecordSelection() },
+              onPrintFilteredPasses = { viewModel.openPrintPreviewForFiltered() },
+              onPrintSelectedPasses = { viewModel.openPrintPreviewForSelected() },
               onCreateDriver = {
                 val today = DateUtils.todayIso()
                 openNewRegistration(
@@ -556,6 +634,11 @@ fun GatePassApp(
               onViewImage = { record -> selectedImageRecord = record },
               onImportCsv = { showCsvGuideDialog = true },
               onExportCsv = { csvExportLauncher.launch("gatepass_registry_backup.csv") },
+              onExportTablePdf = {
+                registryTablePdfExportLauncher.launch(
+                  "gatepass_vehicle_registry_${DateUtils.todayIso()}.pdf"
+                )
+              },
               onCreateBackupZip = {
                 backupCreateLauncher.launch("gatepass_backup_${DateUtils.todayIso()}.zip")
               },
