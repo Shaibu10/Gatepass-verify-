@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Badge
@@ -60,6 +61,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.StickerPhysicalSize
 import com.example.data.VehicleRecord
 import com.example.ui.GatePassViewModel
 import com.example.ui.RegistrationPrefill
@@ -74,11 +76,11 @@ import com.example.ui.screens.RegisterFormScreen
 import com.example.ui.screens.RegistryScreen
 import com.example.ui.screens.RestoreBackupPreviewDialog
 import com.example.ui.screens.RestoreOutcomeDialog
+import com.example.ui.screens.StickerSettingsDialog
 import com.example.ui.screens.VehicleDetailDialog
 import com.example.ui.screens.VerifyScreen
 import com.example.ui.theme.GatePassTheme
 import com.example.util.DateUtils
-import com.example.util.PassPrintLayout
 import com.example.util.PassPrintManager
 
 const val ROUTE_VERIFY = "verify"
@@ -124,14 +126,16 @@ fun GatePassApp(
   val pendingBackupRestore by viewModel.pendingBackupRestore.collectAsStateWithLifecycle()
   val lastRestoreOutcome by viewModel.lastRestoreOutcome.collectAsStateWithLifecycle()
   val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+  val institutionSettings by viewModel.institutionSettings.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var showCsvGuideDialog by remember { mutableStateOf(false) }
+  var showSettingsDialog by remember { mutableStateOf(false) }
   var selectedDetailRecord by remember { mutableStateOf<VehicleRecord?>(null) }
   var selectedImageRecord by remember { mutableStateOf<VehicleRecord?>(null) }
   var formPrefill by remember { mutableStateOf(RegistrationPrefill()) }
-  var pendingPdfExport by remember { mutableStateOf<Pair<List<VehicleRecord>, PassPrintLayout>?>(null) }
+  var pendingPdfExport by remember { mutableStateOf<Pair<List<VehicleRecord>, StickerPhysicalSize>?>(null) }
 
   val csvOpenLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -177,7 +181,7 @@ fun GatePassApp(
           contentResolver = context.contentResolver,
           uri = uri,
           records = payload.first,
-          layout = payload.second,
+          stickerSize = payload.second,
         )
       }
     }
@@ -236,6 +240,22 @@ fun GatePassApp(
     }
   }
 
+  if (showSettingsDialog) {
+    StickerSettingsDialog(
+      currentSettings = institutionSettings,
+      onSave = { name, subtitle, logoPath, size ->
+        viewModel.saveInstitutionSettings(
+          institutionName = name,
+          campusSubtitle = subtitle,
+          customLogoPath = logoPath,
+          stickerSize = size,
+        )
+        showSettingsDialog = false
+      },
+      onDismiss = { showSettingsDialog = false },
+    )
+  }
+
   if (showCsvGuideDialog) {
     CsvGuideDialog(
       onPickCsvClick = {
@@ -285,22 +305,24 @@ fun GatePassApp(
   pendingPrintRecords?.let { printRecords ->
     PrintPassesDialog(
       records = printRecords,
+      institutionSettings = institutionSettings,
       isBusy = isPrintExportBusy,
-      onPrintNow = { recordsToPrint, layout ->
+      onPrintNow = { recordsToPrint, stickerSize ->
         val started =
           PassPrintManager.printPasses(
             context = context,
             records = recordsToPrint,
-            layout = layout,
+            institutionSettings = institutionSettings,
+            stickerSize = stickerSize,
           )
         viewModel.dismissPrintPreview()
         if (!started) {
           viewModel.showMessage("Print service is unavailable on this device")
         }
       },
-      onSavePdf = { recordsToSave, layout ->
-        pendingPdfExport = recordsToSave to layout
-        pdfPassExportLauncher.launch("gatepass_vehicle_passes_${DateUtils.todayIso()}.pdf")
+      onSavePdf = { recordsToSave, stickerSize ->
+        pendingPdfExport = recordsToSave to stickerSize
+        pdfPassExportLauncher.launch("gatepass_vehicle_stickers_${DateUtils.todayIso()}.pdf")
       },
       onDismiss = { viewModel.dismissPrintPreview() },
     )
@@ -309,6 +331,7 @@ fun GatePassApp(
   selectedDetailRecord?.let { detail ->
     VehicleDetailDialog(
       record = detail,
+      institutionSettings = institutionSettings,
       isAdminUnlocked = isAdminUnlocked,
       onDismiss = { selectedDetailRecord = null },
       onRenew = { record ->
@@ -427,6 +450,16 @@ fun GatePassApp(
                 }
               },
               actions = {
+                IconButton(
+                  onClick = { showSettingsDialog = true },
+                  modifier = Modifier.testTag("topbar_settings_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "Institution and sticker settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
                 IconButton(
                   onClick = {
                     if (currentRoute == ROUTE_ADMIN && isAdminUnlocked) {
@@ -653,6 +686,8 @@ fun GatePassApp(
                 )
               },
               isBackupBusy = isBackupBusy,
+              institutionSettings = institutionSettings,
+              onOpenSettings = { showSettingsDialog = true },
               onPurgeExpired = { viewModel.purgeExpiredRecords() },
               contentPadding = innerPadding,
             )

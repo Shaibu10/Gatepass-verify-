@@ -16,8 +16,10 @@ import kotlinx.coroutines.withContext
 object VehicleImageStorage {
 
   private const val IMAGES_DIR_NAME = "vehicle_images"
+  private const val LOGO_DIR_NAME = "institution_logo"
   private const val CAPTURES_DIR_NAME = "vehicle_captures"
   private const val MAX_IMAGE_DIMENSION_PX = 1280
+  private const val MAX_LOGO_DIMENSION_PX = 512
   private const val JPEG_QUALITY = 85
 
   fun createTempCameraCapture(context: Context): Pair<Uri, File> {
@@ -35,6 +37,36 @@ object VehicleImageStorage {
   suspend fun saveCompressedImageFromUri(
     context: Context,
     sourceUri: Uri,
+  ): String? =
+    saveScaledImageFromUri(
+      context = context,
+      sourceUri = sourceUri,
+      targetDirName = IMAGES_DIR_NAME,
+      filePrefix = "veh_",
+      maxDimensionPx = MAX_IMAGE_DIMENSION_PX,
+      asPng = false,
+    )
+
+  suspend fun saveInstitutionLogoFromUri(
+    context: Context,
+    sourceUri: Uri,
+  ): String? =
+    saveScaledImageFromUri(
+      context = context,
+      sourceUri = sourceUri,
+      targetDirName = LOGO_DIR_NAME,
+      filePrefix = "logo_",
+      maxDimensionPx = MAX_LOGO_DIMENSION_PX,
+      asPng = true,
+    )
+
+  private suspend fun saveScaledImageFromUri(
+    context: Context,
+    sourceUri: Uri,
+    targetDirName: String,
+    filePrefix: String,
+    maxDimensionPx: Int,
+    asPng: Boolean,
   ): String? =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -65,7 +97,7 @@ object VehicleImageStorage {
           calculateInSampleSize(
             boundsOptions.outWidth,
             boundsOptions.outHeight,
-            MAX_IMAGE_DIMENSION_PX,
+            maxDimensionPx,
           )
         val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val decoded =
@@ -73,15 +105,20 @@ object VehicleImageStorage {
             BitmapFactory.decodeStream(stream, null, decodeOptions)
           } ?: return@runCatching null
 
-        val transformed = applyExifAndScale(decoded, orientation)
+        val transformed = applyExifAndScale(decoded, orientation, maxDimensionPx)
         if (transformed !== decoded) {
           decoded.recycle()
         }
 
-        val imagesDir = File(context.filesDir, IMAGES_DIR_NAME).apply { mkdirs() }
-        val destFile = File(imagesDir, "veh_${UUID.randomUUID()}.jpg")
+        val targetDir = File(context.filesDir, targetDirName).apply { mkdirs() }
+        val ext = if (asPng) "png" else "jpg"
+        val destFile = File(targetDir, "$filePrefix${UUID.randomUUID()}.$ext")
         FileOutputStream(destFile).use { out ->
-          transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+          if (asPng) {
+            transformed.compress(Bitmap.CompressFormat.PNG, 100, out)
+          } else {
+            transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+          }
           out.flush()
         }
         transformed.recycle()
@@ -114,6 +151,16 @@ object VehicleImageStorage {
     }
   }
 
+  fun deleteInstitutionLogo(path: String?) {
+    if (path.isNullOrBlank()) return
+    runCatching {
+      val file = File(path)
+      if (file.parentFile?.name == LOGO_DIR_NAME && file.exists()) {
+        file.delete()
+      }
+    }
+  }
+
   private fun calculateInSampleSize(
     width: Int,
     height: Int,
@@ -133,6 +180,7 @@ object VehicleImageStorage {
   private fun applyExifAndScale(
     bitmap: Bitmap,
     orientation: Int,
+    maxDimensionPx: Int,
   ): Bitmap {
     val matrix = Matrix()
     when (orientation) {
@@ -159,11 +207,11 @@ object VehicleImageStorage {
       }
 
     val maxSide = maxOf(rotated.width, rotated.height)
-    if (maxSide <= MAX_IMAGE_DIMENSION_PX) {
+    if (maxSide <= maxDimensionPx) {
       return rotated
     }
 
-    val ratio = MAX_IMAGE_DIMENSION_PX.toFloat() / maxSide.toFloat()
+    val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
     val targetW = (rotated.width * ratio).toInt().coerceAtLeast(1)
     val targetH = (rotated.height * ratio).toInt().coerceAtLeast(1)
     val scaled = Bitmap.createScaledBitmap(rotated, targetW, targetH, true)

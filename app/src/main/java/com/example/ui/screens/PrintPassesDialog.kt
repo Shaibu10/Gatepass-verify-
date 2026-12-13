@@ -36,26 +36,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.InstitutionSettings
+import com.example.data.StickerPhysicalSize
 import com.example.data.VehicleRecord
 import com.example.ui.components.PassStickerCard
-import com.example.util.PassPrintLayout
 import com.example.util.PassPrintManager
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrintPassesDialog(
   records: List<VehicleRecord>,
+  institutionSettings: InstitutionSettings,
   isBusy: Boolean,
-  onPrintNow: (List<VehicleRecord>, PassPrintLayout) -> Unit,
-  onSavePdf: (List<VehicleRecord>, PassPrintLayout) -> Unit,
+  onPrintNow: (List<VehicleRecord>, StickerPhysicalSize) -> Unit,
+  onSavePdf: (List<VehicleRecord>, StickerPhysicalSize) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var selectedLayout by remember {
-    mutableStateOf(
-      if (records.size == 1) PassPrintLayout.SINGLE_1X1 else PassPrintLayout.GRID_2X3
-    )
+  var selectedSize by remember(institutionSettings.stickerSize) {
+    mutableStateOf(institutionSettings.stickerSize)
   }
-  val pageCount = PassPrintManager.calculatePageCount(records.size, selectedLayout)
+  val pageCount = PassPrintManager.calculatePageCount(records.size, selectedSize)
+  val previewSettings =
+    remember(institutionSettings, selectedSize) {
+      institutionSettings.copy(stickerSize = selectedSize)
+    }
 
   AlertDialog(
     onDismissRequest = { if (!isBusy) onDismiss() },
@@ -68,14 +72,14 @@ fun PrintPassesDialog(
     },
     title = {
       Text(
-        text = "Print Vehicle Passes for Issue",
+        text = "Print Vehicle Stickers (1:1 Scale)",
         fontWeight = FontWeight.Bold,
       )
     },
     text = {
       Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState()),
       ) {
         Surface(
           color = MaterialTheme.colorScheme.primaryContainer,
@@ -88,13 +92,14 @@ fun PrintPassesDialog(
             modifier = Modifier.padding(12.dp),
           ) {
             Text(
-              text = "${records.size} Vehicle Pass${if (records.size == 1) "" else "es"} Ready",
+              text = "${records.size} Vehicle Sticker${if (records.size == 1) "" else "s"} Ready",
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
-              text = "Print layout: $pageCount A4 page${if (pageCount == 1) "" else "s"} with cut guides",
+              text =
+                "Physical Size: ${selectedSize.dimensionsLabel} • $pageCount A4 page${if (pageCount == 1) "" else "s"}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
             )
@@ -106,7 +111,7 @@ fun PrintPassesDialog(
         }
 
         Text(
-          text = "Sheet Layout",
+          text = "Real Sticker Dimensions",
           style = MaterialTheme.typography.labelLarge,
           color = MaterialTheme.colorScheme.primary,
         )
@@ -115,29 +120,32 @@ fun PrintPassesDialog(
           verticalArrangement = Arrangement.spacedBy(6.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          PassPrintLayout.entries.forEach { layout ->
+          StickerPhysicalSize.entries.forEach { sizeOption ->
             FilterChip(
-              selected = selectedLayout == layout,
-              onClick = { selectedLayout = layout },
-              label = { Text(layout.label) },
-              modifier = Modifier.testTag("print_layout_${layout.name.lowercase()}"),
+              selected = selectedSize == sizeOption,
+              onClick = { selectedSize = sizeOption },
+              label = { Text(sizeOption.sheetSummaryLabel) },
+              modifier = Modifier.testTag("print_size_${sizeOption.name.lowercase()}"),
             )
           }
         }
 
         Text(
-          text = "Pass Preview",
+          text = "Sticker Preview (${institutionSettings.resolvedTitle()})",
           style = MaterialTheme.typography.labelLarge,
           color = MaterialTheme.colorScheme.primary,
         )
 
         records.take(3).forEach { record ->
-          PassStickerCard(record = record)
+          PassStickerCard(
+            record = record,
+            institutionSettings = previewSettings,
+          )
         }
 
         if (records.size > 3) {
           Text(
-            text = "+ ${records.size - 3} more vehicle pass(es) included in this print batch",
+            text = "+ ${records.size - 3} more vehicle sticker(s) included in this print batch",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -147,7 +155,7 @@ fun PrintPassesDialog(
     confirmButton = {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
-          onClick = { onSavePdf(records, selectedLayout) },
+          onClick = { onSavePdf(records, selectedSize) },
           enabled = !isBusy && records.isNotEmpty(),
           modifier = Modifier.testTag("save_passes_pdf_button"),
         ) {
@@ -160,7 +168,7 @@ fun PrintPassesDialog(
           Text("Save PDF")
         }
         Button(
-          onClick = { onPrintNow(records, selectedLayout) },
+          onClick = { onPrintNow(records, selectedSize) },
           enabled = !isBusy && records.isNotEmpty(),
           modifier = Modifier.testTag("confirm_print_passes_button"),
         ) {

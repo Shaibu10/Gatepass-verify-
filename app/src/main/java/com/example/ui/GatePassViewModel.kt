@@ -7,6 +7,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.BulkImportOutcome
 import com.example.data.GatePassDatabase
+import com.example.data.InstitutionSettings
+import com.example.data.InstitutionSettingsRepository
+import com.example.data.StickerPhysicalSize
 import com.example.data.VehicleRecord
 import com.example.data.VehicleRepository
 import com.example.data.VerificationResult
@@ -15,7 +18,6 @@ import com.example.util.BackupArchivePreview
 import com.example.util.CsvDriverImporter
 import com.example.util.CsvParseResult
 import com.example.util.DateUtils
-import com.example.util.PassPrintLayout
 import com.example.util.PassPrintManager
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
@@ -112,6 +114,17 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
     val db = GatePassDatabase.getInstance(application)
     VehicleRepository(db.vehicleDao())
   }
+
+  private val settingsRepository: InstitutionSettingsRepository by lazy {
+    InstitutionSettingsRepository(application)
+  }
+
+  val institutionSettings: StateFlow<InstitutionSettings> =
+    settingsRepository.settingsFlow.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5000),
+      initialValue = InstitutionSettings(),
+    )
 
   val allRecords: StateFlow<List<VehicleRecord>> =
     repository.allRecords.stateIn(
@@ -558,13 +571,32 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
     _pendingPrintRecords.value = null
   }
 
+  fun saveInstitutionSettings(
+    institutionName: String,
+    campusSubtitle: String,
+    customLogoPath: String?,
+    stickerSize: StickerPhysicalSize,
+  ) {
+    viewModelScope.launch {
+      settingsRepository.saveSettings(
+        institutionName = institutionName,
+        campusSubtitle = campusSubtitle,
+        customLogoPath = customLogoPath,
+        stickerSize = stickerSize,
+      )
+      _snackbarMessage.value =
+        "Sticker settings saved (${stickerSize.widthMm.toInt()}×${stickerSize.heightMm.toInt()} mm)"
+    }
+  }
+
   fun exportPassesPdf(
     contentResolver: ContentResolver,
     uri: Uri,
     records: List<VehicleRecord>,
-    layout: PassPrintLayout,
+    stickerSize: StickerPhysicalSize,
   ) {
     if (records.isEmpty()) return
+    val currentSettings = institutionSettings.value
     viewModelScope.launch {
       _isPrintExportBusy.value = true
       val result =
@@ -573,7 +605,8 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
             contentResolver.openOutputStream(uri)?.use { out ->
               PassPrintManager.writePassesPdf(
                 records = records,
-                layout = layout,
+                institutionSettings = currentSettings,
+                stickerSize = stickerSize,
                 outputStream = out,
                 issuedDateIso = DateUtils.todayIso(),
               )
@@ -585,7 +618,7 @@ class GatePassViewModel(application: Application) : AndroidViewModel(application
         .onSuccess { pageCount ->
           _pendingPrintRecords.value = null
           _snackbarMessage.value =
-            "Saved ${records.size} vehicle pass(es) across $pageCount PDF page(s)"
+            "Saved ${records.size} vehicle sticker(s) (${stickerSize.widthMm.toInt()}×${stickerSize.heightMm.toInt()} mm) across $pageCount PDF page(s)"
         }
         .onFailure { err ->
           _snackbarMessage.value =

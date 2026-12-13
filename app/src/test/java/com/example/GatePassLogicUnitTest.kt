@@ -1,10 +1,11 @@
 package com.example
 
+import com.example.data.InstitutionSettings
+import com.example.data.StickerPhysicalSize
 import com.example.data.VehicleRecord
 import com.example.util.AdminAuth
 import com.example.util.CsvDriverImporter
 import com.example.util.DateUtils
-import com.example.util.PassPrintLayout
 import com.example.util.PassPrintManager
 import com.example.util.PassStatus
 import com.example.util.QrStickerParser
@@ -231,42 +232,61 @@ class GatePassLogicUnitTest {
   }
 
   @Test
-  fun `pass print page count matches selected sheet layout`() {
-    assertEquals(0, PassPrintManager.calculatePageCount(0, PassPrintLayout.GRID_2X3))
-    assertEquals(1, PassPrintManager.calculatePageCount(1, PassPrintLayout.GRID_2X3))
-    assertEquals(1, PassPrintManager.calculatePageCount(6, PassPrintLayout.GRID_2X3))
-    assertEquals(2, PassPrintManager.calculatePageCount(7, PassPrintLayout.GRID_2X3))
-    assertEquals(2, PassPrintManager.calculatePageCount(5, PassPrintLayout.GRID_2X2))
-    assertEquals(3, PassPrintManager.calculatePageCount(3, PassPrintLayout.SINGLE_1X1))
+  fun `pass print page count matches physical sticker size capacity`() {
+    assertEquals(0, PassPrintManager.calculatePageCount(0, StickerPhysicalSize.MOTORBIKE_COMPACT))
+    assertEquals(1, PassPrintManager.calculatePageCount(1, StickerPhysicalSize.MOTORBIKE_COMPACT))
+    assertEquals(1, PassPrintManager.calculatePageCount(6, StickerPhysicalSize.MOTORBIKE_COMPACT))
+    assertEquals(2, PassPrintManager.calculatePageCount(7, StickerPhysicalSize.MOTORBIKE_COMPACT))
+    assertEquals(2, PassPrintManager.calculatePageCount(5, StickerPhysicalSize.CAR_WINDSHIELD))
+    assertEquals(2, PassPrintManager.calculatePageCount(3, StickerPhysicalSize.LARGE_FLEET))
   }
 
   @Test
-  fun `pass print grid bounds stay within A4 page and never overlap`() {
-    PassPrintLayout.entries.forEach { layout ->
+  fun `physical sticker dimensions convert accurately to PostScript points and fit A4 at 1 to 1 scale`() {
+    assertEquals(198.425f, StickerPhysicalSize.MOTORBIKE_COMPACT.widthPoints, 0.05f)
+    assertEquals(212.598f, StickerPhysicalSize.MOTORBIKE_COMPACT.heightPoints, 0.05f)
+
+    StickerPhysicalSize.entries.forEach { stickerSize ->
       val rects =
-        PassPrintManager.calculatePassGridRects(
+        PassPrintManager.calculatePhysicalGridRects(
           pageWidth = PassPrintManager.A4_WIDTH_PT.toFloat(),
           pageHeight = PassPrintManager.A4_HEIGHT_PT.toFloat(),
-          layout = layout,
+          stickerSize = stickerSize,
         )
-      assertEquals(layout.passesPerPage, rects.size)
+      assertEquals(stickerSize.passesPerPage, rects.size)
       rects.forEach { rect ->
         assertTrue(rect.left >= 0f)
         assertTrue(rect.top >= 0f)
         assertTrue(rect.right <= PassPrintManager.A4_WIDTH_PT.toFloat())
         assertTrue(rect.bottom <= PassPrintManager.A4_HEIGHT_PT.toFloat())
-        assertTrue(rect.width > 100f)
-        assertTrue(rect.height > 80f)
+        assertEquals(stickerSize.widthPoints, rect.width, 0.05f)
+        assertEquals(stickerSize.heightPoints, rect.height, 0.05f)
       }
       for (i in rects.indices) {
         for (j in i + 1 until rects.size) {
           val a = rects[i]
           val b = rects[j]
           val overlaps = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-          assertFalse("Cells $i and $j overlapped in layout $layout", overlaps)
+          assertFalse("Cells $i and $j overlapped in size $stickerSize", overlaps)
         }
       }
     }
+  }
+
+  @Test
+  fun `institution settings resolves dynamic title fallback and multi-line campus subtitle`() {
+    val custom =
+      InstitutionSettings(
+        institutionName = "  KNUST  ",
+        campusSubtitle = " OBUASI CAMPUS \n\n (ASHANTI) ",
+      )
+    assertEquals("KNUST", custom.resolvedTitle("Fallback Station"))
+    assertEquals(listOf("OBUASI CAMPUS", "(ASHANTI)"), custom.resolvedSubtitleLines())
+
+    val blankName = InstitutionSettings(institutionName = "   ", campusSubtitle = "")
+    assertEquals("Essikado Gate", blankName.resolvedTitle("Essikado Gate"))
+    assertEquals(InstitutionSettings.DEFAULT_INSTITUTION_NAME, blankName.resolvedTitle("  "))
+    assertTrue(blankName.resolvedSubtitleLines().isEmpty())
   }
 
   @Test

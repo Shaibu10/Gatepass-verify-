@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -98,6 +99,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.InstitutionSettings
 import com.example.data.VehicleRecord
 import com.example.ui.RegistryFilterState
 import com.example.ui.RegistryStats
@@ -143,6 +145,8 @@ fun AdminDashboardScreen(
   onCreateBackupZip: () -> Unit,
   onRestoreBackupZip: () -> Unit,
   isBackupBusy: Boolean,
+  institutionSettings: InstitutionSettings = InstitutionSettings(),
+  onOpenSettings: () -> Unit = {},
   onPurgeExpired: () -> Unit,
   contentPadding: PaddingValues,
   modifier: Modifier = Modifier,
@@ -533,6 +537,53 @@ fun AdminDashboardScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Restore Backup")
               }
+            }
+          }
+        }
+      }
+
+      // Institution & Vehicle Sticker Settings
+      item {
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          shape = MaterialTheme.shapes.medium,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.fillMaxWidth().testTag("admin_sticker_settings_card"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(12.dp),
+          ) {
+            Column(
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+              modifier = Modifier.weight(1f).padding(end = 10.dp),
+            ) {
+              Text(
+                text = "Institution & Sticker Settings",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(
+                text =
+                  "${institutionSettings.resolvedTitle()} • ${institutionSettings.stickerSize.title} (${institutionSettings.stickerSize.widthMm.toInt()}×${institutionSettings.stickerSize.heightMm.toInt()} mm)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            OutlinedButton(
+              onClick = onOpenSettings,
+              modifier = Modifier.testTag("admin_open_settings_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Settings,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Configure")
             }
           }
         }

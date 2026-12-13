@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BulkImportOutcome
+import com.example.data.InstitutionSettings
 import com.example.data.VehicleRecord
 import com.example.ui.components.ExpiredRedAlertBanner
 import com.example.ui.components.PassStickerCard
@@ -266,6 +267,7 @@ fun CsvOutcomeDialog(
 @Composable
 fun VehicleDetailDialog(
   record: VehicleRecord,
+  institutionSettings: InstitutionSettings = InstitutionSettings(),
   isAdminUnlocked: Boolean,
   onDismiss: () -> Unit,
   onRenew: (VehicleRecord) -> Unit,
@@ -303,7 +305,16 @@ fun VehicleDetailDialog(
           onAddPhotoClick = { onEdit(record) },
         )
 
-        PassStickerCard(record = record)
+        PassStickerCard(
+          record = record,
+          institutionSettings = institutionSettings,
+        )
+
+        Text(
+          text = "Actual Sticker Size: ${institutionSettings.stickerSize.dimensionsLabel}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

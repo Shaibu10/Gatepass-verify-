@@ -2,10 +2,12 @@ package com.example.util
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -22,24 +24,14 @@ import android.print.pdf.PrintedPdfDocument
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
+import com.example.data.InstitutionSettings
+import com.example.data.StickerPhysicalSize
 import com.example.data.VehicleRecord
+import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import kotlin.math.ceil
-
-enum class PassPrintLayout(
-  val label: String,
-  val columns: Int,
-  val rows: Int,
-) {
-  GRID_2X3("6 per Page (Sticker Sheet)", 2, 3),
-  GRID_2X2("4 per Page (Large)", 2, 2),
-  SINGLE_1X1("1 per Page (Full Pass)", 1, 1),
-  ;
-
-  val passesPerPage: Int
-    get() = columns * rows
-}
 
 data class PassCellBounds(
   val left: Float,
@@ -56,50 +48,57 @@ data class PassCellBounds(
 
 object PassPrintManager {
 
-  // Standard A4 portrait dimensions in PostScript points (72 DPI)
+  // Standard A4 portrait dimensions in PostScript points (72 DPI = 210 x 297 mm)
   const val A4_WIDTH_PT = 595
   const val A4_HEIGHT_PT = 842
 
-  fun calculatePageCount(recordCount: Int, layout: PassPrintLayout): Int {
+  fun calculatePageCount(recordCount: Int, stickerSize: StickerPhysicalSize): Int {
     if (recordCount <= 0) return 0
-    return ceil(recordCount.toDouble() / layout.passesPerPage.toDouble()).toInt()
+    return ceil(recordCount.toDouble() / stickerSize.passesPerPage.toDouble()).toInt()
   }
 
-  fun calculatePassGridRects(
+  fun calculatePhysicalGridRects(
     pageWidth: Float,
     pageHeight: Float,
-    layout: PassPrintLayout,
-    margin: Float = 26f,
-    headerHeight: Float = 36f,
-    gap: Float = 14f,
+    stickerSize: StickerPhysicalSize,
+    headerHeight: Float = 38f,
+    gap: Float = 18f,
   ): List<PassCellBounds> {
-    val usableWidth = (pageWidth - margin * 2f).coerceAtLeast(120f)
-    val usableHeight = (pageHeight - margin * 2f - headerHeight).coerceAtLeast(120f)
-    val cellWidth = (usableWidth - gap * (layout.columns - 1)) / layout.columns
-    val cellHeight = (usableHeight - gap * (layout.rows - 1)) / layout.rows
+    val cols = stickerSize.columnsOnA4
+    val rows = stickerSize.rowsOnA4
+    val marginMin = 18f
 
-    // Keep sticker proportion neat for 1x1 full-page passes so it isn't overly tall
-    val targetCellHeight =
-      if (layout == PassPrintLayout.SINGLE_1X1) {
-        minOf(cellHeight, cellWidth * 0.66f)
-      } else {
-        minOf(cellHeight, cellWidth * 0.78f)
-      }
+    val availableW = (pageWidth - marginMin * 2f - gap * (cols - 1)).coerceAtLeast(80f)
+    val availableH =
+      (pageHeight - marginMin * 2f - headerHeight - gap * (rows - 1)).coerceAtLeast(80f)
 
-    val totalGridHeight = targetCellHeight * layout.rows + gap * (layout.rows - 1)
-    val startY = margin + headerHeight + ((usableHeight - totalGridHeight) / 2f).coerceAtLeast(0f)
+    // Physical millimeter dimensions converted to PostScript points (1 mm = 72 / 25.4 pt)
+    val rawW = stickerSize.widthPoints
+    val rawH = stickerSize.heightPoints
 
-    val cells = ArrayList<PassCellBounds>(layout.passesPerPage)
-    for (row in 0 until layout.rows) {
-      val top = startY + row * (targetCellHeight + gap)
-      for (col in 0 until layout.columns) {
-        val left = margin + col * (cellWidth + gap)
+    // Only scale down if the printer media is physically smaller than the grid
+    val fitScale = minOf(1f, availableW / (rawW * cols), availableH / (rawH * rows))
+    val cellW = rawW * fitScale
+    val cellH = rawH * fitScale
+
+    val totalGridW = cellW * cols + gap * (cols - 1)
+    val totalGridH = cellH * rows + gap * (rows - 1)
+
+    val startX = ((pageWidth - totalGridW) / 2f).coerceAtLeast(marginMin)
+    val startY =
+      marginMin + headerHeight + ((pageHeight - marginMin * 2f - headerHeight - totalGridH) / 2f).coerceAtLeast(0f)
+
+    val cells = ArrayList<PassCellBounds>(cols * rows)
+    for (row in 0 until rows) {
+      val top = startY + row * (cellH + gap)
+      for (col in 0 until cols) {
+        val left = startX + col * (cellW + gap)
         cells.add(
           PassCellBounds(
             left = left,
             top = top,
-            right = left + cellWidth,
-            bottom = top + targetCellHeight,
+            right = left + cellW,
+            bottom = top + cellH,
           )
         )
       }
@@ -109,27 +108,32 @@ object PassPrintManager {
 
   fun writePassesPdf(
     records: List<VehicleRecord>,
-    layout: PassPrintLayout,
+    institutionSettings: InstitutionSettings,
+    stickerSize: StickerPhysicalSize = institutionSettings.stickerSize,
     outputStream: OutputStream,
     issuedDateIso: String = DateUtils.todayIso(),
   ): Int {
     if (records.isEmpty()) return 0
     val document = PdfDocument()
-    val perPage = layout.passesPerPage
+    val perPage = stickerSize.passesPerPage
     val chunks = records.chunked(perPage)
+    val customLogoBitmap = loadLogoBitmap(institutionSettings.customLogoPath)
     try {
       chunks.forEachIndexed { pageIndex, pageRecords ->
         val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageIndex + 1).create()
         val page = document.startPage(pageInfo)
-        drawPageOfPasses(
+        drawPageOfStickers(
           canvas = page.canvas,
           pageWidth = A4_WIDTH_PT.toFloat(),
           pageHeight = A4_HEIGHT_PT.toFloat(),
           pageRecords = pageRecords,
+          startIndex = pageIndex * perPage,
           pageIndex = pageIndex,
           totalPages = chunks.size,
           totalRecords = records.size,
-          layout = layout,
+          institutionSettings = institutionSettings,
+          stickerSize = stickerSize,
+          customLogoBitmap = customLogoBitmap,
           issuedDateIso = issuedDateIso,
         )
         document.finishPage(page)
@@ -137,6 +141,7 @@ object PassPrintManager {
       document.writeTo(outputStream)
       outputStream.flush()
     } finally {
+      customLogoBitmap?.recycle()
       document.close()
     }
     return chunks.size
@@ -145,8 +150,9 @@ object PassPrintManager {
   fun printPasses(
     context: Context,
     records: List<VehicleRecord>,
-    layout: PassPrintLayout,
-    jobName: String = "GatePass Vehicle Passes",
+    institutionSettings: InstitutionSettings,
+    stickerSize: StickerPhysicalSize = institutionSettings.stickerSize,
+    jobName: String = "GatePass Vehicle Stickers",
   ): Boolean {
     if (records.isEmpty()) return false
     val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return false
@@ -154,7 +160,8 @@ object PassPrintManager {
       PassPrintDocumentAdapter(
         context = context,
         records = records,
-        layout = layout,
+        institutionSettings = institutionSettings,
+        stickerSize = stickerSize,
         issuedDateIso = DateUtils.todayIso(),
       )
     val attributes =
@@ -166,35 +173,49 @@ object PassPrintManager {
     return true
   }
 
-  private fun drawPageOfPasses(
+  private fun loadLogoBitmap(path: String?): Bitmap? {
+    if (path.isNullOrBlank()) return null
+    val file = File(path)
+    if (!file.exists() || file.length() == 0L) return null
+    return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+  }
+
+  private fun drawPageOfStickers(
     canvas: Canvas,
     pageWidth: Float,
     pageHeight: Float,
     pageRecords: List<VehicleRecord>,
+    startIndex: Int,
     pageIndex: Int,
     totalPages: Int,
     totalRecords: Int,
-    layout: PassPrintLayout,
+    institutionSettings: InstitutionSettings,
+    stickerSize: StickerPhysicalSize,
+    customLogoBitmap: Bitmap?,
     issuedDateIso: String,
   ) {
     canvas.drawColor(Color.WHITE)
 
-    val margin = (pageWidth * 0.044f).coerceIn(18f, 34f)
-    val headerHeight = 34f
-    val gap = if (layout == PassPrintLayout.SINGLE_1X1) 0f else 14f
+    val headerMarginX = 24f
+    val headerTop = 18f
+    val headerHeight = 36f
 
-    // Subtle sheet header for issuance tracking
     val titlePaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#0D5C3B")
-        textSize = 11.5f
+        color = Color.parseColor("#2A6D3C")
+        textSize = 11f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
       }
     val metaPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#546159")
-        textSize = 9.5f
+        color = Color.parseColor("#4F5B53")
+        textSize = 8.8f
         textAlign = Paint.Align.RIGHT
+      }
+    val subPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#4F5B53")
+        textSize = 8.5f
       }
     val dividerPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -203,325 +224,370 @@ object PassPrintManager {
       }
 
     canvas.drawText(
-      "GatePass Verify — Vehicle Passes for Issuance ($totalRecords pass${if (totalRecords == 1) "" else "es"})",
-      margin,
-      margin + 12f,
+      "${institutionSettings.resolvedTitle()} — Vehicle Stickers ($totalRecords pass${if (totalRecords == 1) "" else "es"})",
+      headerMarginX,
+      headerTop + 12f,
       titlePaint,
     )
     canvas.drawText(
+      "Actual Sticker Size: ${stickerSize.dimensionsLabel} • Print at 100% Scale",
+      headerMarginX,
+      headerTop + 24f,
+      subPaint,
+    )
+    canvas.drawText(
       "Issued ${DateUtils.formatDisplayDate(issuedDateIso)} • Page ${pageIndex + 1} of $totalPages",
-      pageWidth - margin,
-      margin + 12f,
+      pageWidth - headerMarginX,
+      headerTop + 12f,
       metaPaint,
     )
-    canvas.drawLine(margin, margin + 20f, pageWidth - margin, margin + 20f, dividerPaint)
+    canvas.drawLine(headerMarginX, headerTop + 30f, pageWidth - headerMarginX, headerTop + 30f, dividerPaint)
 
     val cells =
-      calculatePassGridRects(
+      calculatePhysicalGridRects(
         pageWidth = pageWidth,
         pageHeight = pageHeight,
-        layout = layout,
-        margin = margin,
+        stickerSize = stickerSize,
         headerHeight = headerHeight,
-        gap = gap,
+        gap = 18f,
       )
 
     pageRecords.forEachIndexed { idx, record ->
       val cell = cells.getOrNull(idx) ?: return@forEachIndexed
-      drawPassSticker(canvas, cell, record)
+      drawSampleSticker(
+        canvas = canvas,
+        bounds = cell,
+        record = record,
+        institutionSettings = institutionSettings,
+        customLogoBitmap = customLogoBitmap,
+        stickerIndex = startIndex + idx + 1,
+      )
     }
   }
 
-  private fun drawPassSticker(
+  private fun drawSampleSticker(
     canvas: Canvas,
     bounds: PassCellBounds,
     record: VehicleRecord,
+    institutionSettings: InstitutionSettings,
+    customLogoBitmap: Bitmap?,
+    stickerIndex: Int,
   ) {
-    val status = record.status()
-    val statusAccent =
-      when (status) {
-        PassStatus.VALID -> Color.parseColor("#0F6B43")
-        PassStatus.EXPIRING_SOON -> Color.parseColor("#C27803")
-        PassStatus.EXPIRED -> Color.parseColor("#BA1A1A")
-      }
-    val statusLabel =
-      when (status) {
-        PassStatus.VALID -> "APPROVED"
-        PassStatus.EXPIRING_SOON -> "EXPIRING SOON"
-        PassStatus.EXPIRED -> "EXPIRED"
-      }
+    val stickerYellow = Color.parseColor("#F3E242")
+    val stickerBorderYellow = Color.parseColor("#EFDF41")
+    val stickerGreen = Color.parseColor("#2A6D3C")
+    val stickerDarkOlive = Color.parseColor("#3E3510")
+    val stickerDarkInk = Color.parseColor("#1D221D")
 
+    val w = bounds.width
+    val h = bounds.height
+    val cornerRadius = (w * 0.045f).coerceIn(6f, 14f)
     val cardRect = RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
-    val cornerRadius = (bounds.height * 0.07f).coerceIn(8f, 16f)
 
-    // Cut guide dashed outer margin
+    // Cut guide dashed outer rectangle
     val cutPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.parseColor("#BCC7C0")
-        strokeWidth = 0.7f
-        pathEffect = DashPathEffect(floatArrayOf(4f, 4f), 0f)
+        color = Color.parseColor("#B5BDBA")
+        strokeWidth = 0.65f
+        pathEffect = DashPathEffect(floatArrayOf(4f, 3f), 0f)
       }
-    val cutRect =
-      RectF(
-        bounds.left - 3f,
-        bounds.top - 3f,
-        bounds.right + 3f,
-        bounds.bottom + 3f,
-      )
-    canvas.drawRoundRect(cutRect, cornerRadius + 2f, cornerRadius + 2f, cutPaint)
+    val cutPad = 3f
+    canvas.drawRect(
+      bounds.left - cutPad,
+      bounds.top - cutPad,
+      bounds.right + cutPad,
+      bounds.bottom + cutPad,
+      cutPaint,
+    )
 
-    // Card background
-    val bgPaint =
+    // Tiny sticker index badge below cut line (matching sample sheet footer)
+    val indexPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#7D8780")
+        textSize = 7.5f
+        textAlign = Paint.Align.CENTER
+      }
+    canvas.drawText(stickerIndex.toString(), bounds.left + w / 2f, bounds.bottom + 11f, indexPaint)
+
+    // White sticker card background
+    val cardBgPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#FBFDFB")
+        color = Color.WHITE
       }
-    canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, bgPaint)
+    canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardBgPaint)
 
-    // Clip interior sections to rounded card shape
+    // Clip interior sections cleanly inside rounded sticker border
     canvas.save()
-    val clipPath = android.graphics.Path().apply {
-      addRoundRect(cardRect, cornerRadius, cornerRadius, android.graphics.Path.Direction.CW)
-    }
+    val clipPath =
+      Path().apply {
+        addRoundRect(cardRect, cornerRadius, cornerRadius, Path.Direction.CW)
+      }
     canvas.clipPath(clipPath)
 
-    val headerH = (bounds.height * 0.21f).coerceIn(26f, 52f)
-    val footerH = (bounds.height * 0.20f).coerceIn(24f, 48f)
+    val padX = w * 0.042f
+    val padTop = h * 0.035f
+    val topSectionH = h * 0.43f
+    val midSectionH = h * 0.30f
+    val yellowBandTop = bounds.top + topSectionH + midSectionH
+    val yellowBandH = bounds.bottom - yellowBandTop
 
-    // 1. Top dark green crest header bar
-    val headerPaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#0D5C3B")
-      }
-    canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.top + headerH, headerPaint)
-
-    val padX = (bounds.width * 0.048f).coerceIn(8f, 20f)
-    val badgePaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.FILL
-      }
-    val badgeTextSize = (headerH * 0.34f).coerceIn(7f, 13f)
-    val badgeTextPaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = statusAccent
-        textSize = badgeTextSize
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      }
-    val badgeTextWidth = badgeTextPaint.measureText(statusLabel)
-    val badgePadH = (badgeTextSize * 0.85f).coerceAtLeast(6f)
-    val badgeHeight = (headerH * 0.60f).coerceAtLeast(14f)
-    val badgeRect =
+    // 1. TOP SECTION: Left Institutional Crest + Right Bold Stacked Institution Title
+    val leftColW = w * 0.35f
+    val crestBox =
       RectF(
-        bounds.right - padX - badgeTextWidth - badgePadH * 2f,
-        bounds.top + (headerH - badgeHeight) / 2f,
-        bounds.right - padX,
-        bounds.top + (headerH + badgeHeight) / 2f,
+        bounds.left + padX,
+        bounds.top + padTop,
+        bounds.left + padX + leftColW,
+        bounds.top + topSectionH - h * 0.015f,
       )
-    canvas.drawRoundRect(badgeRect, badgeHeight / 2f, badgeHeight / 2f, badgePaint)
-    val badgeTextY =
-      badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
-    canvas.drawText(statusLabel, badgeRect.left + badgePadH, badgeTextY, badgeTextPaint)
 
-    // Station label inside header
-    val stationTextSize = (headerH * 0.40f).coerceIn(8.5f, 16f)
-    val stationPaint =
-      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = stationTextSize
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      }
-    val stationMaxWidth = (badgeRect.left - bounds.left - padX * 1.6f).coerceAtLeast(40f)
-    val stationText =
-      android.text.TextUtils.ellipsize(
-        record.stationLocation,
-        stationPaint,
-        stationMaxWidth,
-        android.text.TextUtils.TruncateAt.END,
-      ).toString()
-    val stationY =
-      bounds.top + headerH / 2f - (stationPaint.descent() + stationPaint.ascent()) / 2f
-    canvas.drawText(stationText, bounds.left + padX, stationY, stationPaint)
-
-    // 2. Gold pass type & expiration footer bar
-    val footerTop = bounds.bottom - footerH
-    val goldPaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#F5C344")
-      }
-    canvas.drawRect(bounds.left, footerTop, bounds.right, bounds.bottom, goldPaint)
-
-    val footerTextSize = (footerH * 0.38f).coerceIn(8f, 15f)
-    val expText = "Exp Date: ${DateUtils.formatDisplayDate(record.expirationDateIso)}"
-    val expTextPaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (status == PassStatus.EXPIRED) Color.WHITE else Color.parseColor("#151D17")
-        textSize = (footerTextSize * 0.90f).coerceAtLeast(7f)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      }
-    val expWidth = expTextPaint.measureText(expText)
-    val expPadH = (footerH * 0.24f).coerceAtLeast(5f)
-    val expBoxHeight = (footerH * 0.64f).coerceAtLeast(13f)
-    val expBoxRect =
-      RectF(
-        bounds.right - padX - expWidth - expPadH * 2f,
-        footerTop + (footerH - expBoxHeight) / 2f,
-        bounds.right - padX,
-        footerTop + (footerH + expBoxHeight) / 2f,
+    if (customLogoBitmap != null) {
+      val bmpRatio = customLogoBitmap.width.toFloat() / customLogoBitmap.height.coerceAtLeast(1).toFloat()
+      val boxRatio = crestBox.width() / crestBox.height().coerceAtLeast(1f)
+      val drawRect =
+        if (bmpRatio > boxRatio) {
+          val targetH = crestBox.width() / bmpRatio
+          val topOffset = (crestBox.height() - targetH) / 2f
+          RectF(crestBox.left, crestBox.top + topOffset, crestBox.right, crestBox.top + topOffset + targetH)
+        } else {
+          val targetW = crestBox.height() * bmpRatio
+          val leftOffset = (crestBox.width() - targetW) / 2f
+          RectF(crestBox.left + leftOffset, crestBox.top, crestBox.left + leftOffset + targetW, crestBox.bottom)
+        }
+      val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+      canvas.drawBitmap(
+        customLogoBitmap,
+        Rect(0, 0, customLogoBitmap.width, customLogoBitmap.height),
+        drawRect,
+        bmpPaint,
       )
-    val expBoxPaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = if (status == PassStatus.EXPIRED) statusAccent else Color.WHITE
-      }
-    canvas.drawRoundRect(expBoxRect, 5f, 5f, expBoxPaint)
-    val expTextY =
-      expBoxRect.centerY() - (expTextPaint.descent() + expTextPaint.ascent()) / 2f
-    canvas.drawText(expText, expBoxRect.left + expPadH, expTextY, expTextPaint)
+    } else {
+      InstitutionCrestRenderer.drawDefaultCrest(canvas, crestBox)
+    }
 
-    val passTypePaint =
+    val rightColLeft = crestBox.right + w * 0.03f
+    val rightColW = (bounds.right - padX - rightColLeft).coerceAtLeast(40f)
+
+    val instTitle = institutionSettings.resolvedTitle(record.stationLocation)
+    val subtitleLines = institutionSettings.resolvedSubtitleLines()
+
+    val titleTextPaint =
       TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#2D1E00")
-        textSize = footerTextSize
+        color = stickerGreen
+        textSize = (h * 0.088f).coerceIn(12f, 26f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
       }
-    val passTypeMaxWidth = (expBoxRect.left - bounds.left - padX * 1.5f).coerceAtLeast(40f)
-    val passTypeText =
-      android.text.TextUtils.ellipsize(
-        "${record.vehicleType} Pass",
-        passTypePaint,
-        passTypeMaxWidth,
-        android.text.TextUtils.TruncateAt.END,
-      ).toString()
-    val passTypeY =
-      footerTop + footerH / 2f - (passTypePaint.descent() + passTypePaint.ascent()) / 2f
-    canvas.drawText(passTypeText, bounds.left + padX, passTypeY, passTypePaint)
-
-    // 3. Core area: QR Code on left + Plate Pill & Driver Name on right
-    // (No license number, no unique vehicle code, no QR scan values text)
-    val bodyTop = bounds.top + headerH
-    val bodyBottom = footerTop
-    val bodyHeight = (bodyBottom - bodyTop).coerceAtLeast(40f)
-    val bodyPad = (bounds.width * 0.045f).coerceIn(8f, 18f)
-
-    val qrSide = minOf(bodyHeight - bodyPad * 1.6f, bounds.width * 0.36f).coerceAtLeast(36f)
-    val qrBoxTop = bodyTop + (bodyHeight - qrSide) / 2f
-    val qrBoxRect = RectF(bounds.left + bodyPad, qrBoxTop, bounds.left + bodyPad + qrSide, qrBoxTop + qrSide)
-
-    val qrBoxBgPaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.WHITE
+    val subtitleTextPaint =
+      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = stickerGreen
+        textSize = (h * 0.056f).coerceIn(8f, 17f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
       }
-    val qrBoxStrokePaint =
-      Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.parseColor("#C7D3CC")
-        strokeWidth = 0.9f
-      }
-    canvas.drawRoundRect(qrBoxRect, 6f, 6f, qrBoxBgPaint)
-    canvas.drawRoundRect(qrBoxRect, 6f, 6f, qrBoxStrokePaint)
 
-    val qrBitmap: Bitmap? = QrBitmapGenerator.generateQrBitmap(record.stickerQrPayload(), 360)
-    if (qrBitmap != null) {
-      val qrPad = (qrSide * 0.06f).coerceAtLeast(2f)
-      val destRect =
-        RectF(
-          qrBoxRect.left + qrPad,
-          qrBoxRect.top + qrPad,
-          qrBoxRect.right - qrPad,
-          qrBoxRect.bottom - qrPad,
+    val titleLayout =
+      StaticLayout.Builder.obtain(
+        instTitle,
+        0,
+        instTitle.length,
+        titleTextPaint,
+        rightColW.toInt().coerceAtLeast(20),
+      )
+        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+        .setLineSpacing(0f, 0.94f)
+        .setMaxLines(2)
+        .setEllipsize(TextUtils.TruncateAt.END)
+        .build()
+
+    val subtitleText = subtitleLines.joinToString("\n")
+    val subtitleLayout =
+      if (subtitleText.isNotEmpty()) {
+        StaticLayout.Builder.obtain(
+          subtitleText,
+          0,
+          subtitleText.length,
+          subtitleTextPaint,
+          rightColW.toInt().coerceAtLeast(20),
         )
-      val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-      canvas.drawBitmap(qrBitmap, Rect(0, 0, qrBitmap.width, qrBitmap.height), destRect, bitmapPaint)
+          .setAlignment(Layout.Alignment.ALIGN_CENTER)
+          .setLineSpacing(0f, 0.94f)
+          .setMaxLines(4)
+          .setEllipsize(TextUtils.TruncateAt.END)
+          .build()
+      } else null
+
+    val totalTextH = titleLayout.height + (subtitleLayout?.height ?: 0)
+    val textStartY =
+      bounds.top + padTop + ((topSectionH - padTop - totalTextH) / 2f).coerceAtLeast(0f)
+
+    canvas.save()
+    canvas.translate(rightColLeft, textStartY)
+    titleLayout.draw(canvas)
+    if (subtitleLayout != null) {
+      canvas.translate(0f, titleLayout.height.toFloat())
+      subtitleLayout.draw(canvas)
+    }
+    canvas.restore()
+
+    // 2. MIDDLE SECTION: Left Square QR Code + Right Solid Forest-Green Plate Banner
+    val midTop = bounds.top + topSectionH
+    val qrSize = minOf(leftColW, midSectionH - h * 0.03f).coerceAtLeast(32f)
+    val qrLeft = bounds.left + padX + (leftColW - qrSize) / 2f
+    val qrTop = midTop + (midSectionH - qrSize) / 2f
+    val qrRect = RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize)
+
+    val qrBitmap = QrBitmapGenerator.generateQrBitmap(record.stickerQrPayload(), 420)
+    if (qrBitmap != null) {
+      val qrPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+      canvas.drawBitmap(qrBitmap, Rect(0, 0, qrBitmap.width, qrBitmap.height), qrRect, qrPaint)
       qrBitmap.recycle()
     }
 
-    // Right column: Plate Pill + Driver Name
-    val rightLeft = qrBoxRect.right + bodyPad * 0.85f
-    val rightWidth = (bounds.right - bodyPad - rightLeft).coerceAtLeast(40f)
-
-    val plateTextSize = (bodyHeight * 0.22f).coerceIn(10f, 24f)
-    val plateTextPaint =
-      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = plateTextSize
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      }
-    val plateLabel =
-      android.text.TextUtils.ellipsize(
-        record.licensePlate,
-        plateTextPaint,
-        (rightWidth - 14f).coerceAtLeast(20f),
-        android.text.TextUtils.TruncateAt.END,
-      ).toString()
-
-    val platePillHeight = (plateTextSize * 1.65f).coerceAtLeast(18f)
-    val driverTextSize = (bodyHeight * 0.165f).coerceIn(9f, 18f)
-    val driverPaint =
-      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#16201A")
-        textSize = driverTextSize
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      }
-    val driverLayout =
-      StaticLayout.Builder.obtain(
-        record.driverName,
-        0,
-        record.driverName.length,
-        driverPaint,
-        rightWidth.toInt().coerceAtLeast(20),
-      )
-        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-        .setMaxLines(2)
-        .setEllipsize(android.text.TextUtils.TruncateAt.END)
-        .build()
-
-    val spacingBetween = (bodyHeight * 0.07f).coerceIn(4f, 10f)
-    val totalRightHeight = platePillHeight + spacingBetween + driverLayout.height
-    val rightStartY = bodyTop + ((bodyHeight - totalRightHeight) / 2f).coerceAtLeast(4f)
-
-    val platePillRect =
+    val plateBarH = (midSectionH * 0.62f).coerceAtLeast(20f)
+    val plateBarTop = midTop + (midSectionH - plateBarH) / 2f
+    val plateBarRect =
       RectF(
-        rightLeft,
-        rightStartY,
-        rightLeft + rightWidth,
-        rightStartY + platePillHeight,
+        rightColLeft,
+        plateBarTop,
+        bounds.right - padX,
+        plateBarTop + plateBarH,
       )
-    val plateBgPaint =
+    val greenBarPaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#0D5C3B")
+        color = stickerGreen
       }
-    canvas.drawRoundRect(platePillRect, 6f, 6f, plateBgPaint)
-    val plateTextY =
-      platePillRect.centerY() - (plateTextPaint.descent() + plateTextPaint.ascent()) / 2f
-    canvas.drawText(plateLabel, platePillRect.left + 8f, plateTextY, plateTextPaint)
+    canvas.drawRect(plateBarRect, greenBarPaint)
 
-    canvas.save()
-    canvas.translate(rightLeft, platePillRect.bottom + spacingBetween)
-    driverLayout.draw(canvas)
-    canvas.restore()
+    val platePaint =
+      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = (plateBarH * 0.44f).coerceIn(10f, 22f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+      }
+    val plateText =
+      TextUtils.ellipsize(
+        record.licensePlate,
+        platePaint,
+        (plateBarRect.width() - 10f).coerceAtLeast(20f),
+        TextUtils.TruncateAt.END,
+      ).toString()
+    val plateY = plateBarRect.centerY() - (platePaint.descent() + platePaint.ascent()) / 2f
+    canvas.drawText(plateText, plateBarRect.centerX(), plateY, platePaint)
 
-    canvas.restore() // End card interior clip
+    // 3. BOTTOM YELLOW BAND: Vehicle Type Pass + # Year White Box + Outlined Exp Date Boxes
+    val yellowPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = stickerYellow
+      }
+    canvas.drawRect(bounds.left, yellowBandTop, bounds.right, bounds.bottom, yellowPaint)
 
-    // Card outer status-colored border
-    val borderPaint =
+    val bandPadTop = yellowBandH * 0.08f
+    val bandPadBottom = yellowBandH * 0.10f
+    val topRowH = (yellowBandH - bandPadTop - bandPadBottom) * 0.56f
+    val bottomRowTop = yellowBandTop + bandPadTop + topRowH + yellowBandH * 0.05f
+    val bottomRowH = (bounds.bottom - bandPadBottom - bottomRowTop).coerceAtLeast(12f)
+
+    // Centered Serif Pass Type label ("Motorbike Pass", etc.)
+    val passTypePaint =
+      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = stickerDarkOlive
+        textSize = (topRowH * 0.56f).coerceIn(10f, 19f)
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+      }
+    val passLabelAreaW = (w - padX * 2f).coerceAtLeast(40f)
+    val passTypeText =
+      TextUtils.ellipsize(
+        "${record.vehicleType} Pass",
+        passTypePaint,
+        passLabelAreaW,
+        TextUtils.TruncateAt.END,
+      ).toString()
+    val passTypeY =
+      yellowBandTop + bandPadTop + topRowH * 0.54f - (passTypePaint.descent() + passTypePaint.ascent()) / 2f
+    canvas.drawText(
+      passTypeText,
+      bounds.left + w / 2f,
+      passTypeY,
+      passTypePaint,
+    )
+
+    // Outlined Exp Date & Formatted Expiration Date Boxes
+    val status = record.status()
+    val expLabelW = (w * 0.21f).coerceIn(32f, 58f)
+    val expLabelRect =
+      RectF(
+        bounds.left + padX,
+        bottomRowTop,
+        bounds.left + padX + expLabelW,
+        bottomRowTop + bottomRowH,
+      )
+    val expValueRect =
+      RectF(
+        expLabelRect.right + 3.5f,
+        bottomRowTop,
+        bounds.right - padX,
+        bottomRowTop + bottomRowH,
+      )
+    val boxOutlinePaint =
       Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = statusAccent
-        strokeWidth = 1.8f
+        color = Color.parseColor("#3A361C")
+        strokeWidth = 0.8f
       }
-    canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, borderPaint)
+    val expLabelPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = stickerDarkInk
+        textSize = (bottomRowH * 0.56f).coerceIn(7f, 12f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+      }
+    canvas.drawRect(expLabelRect, boxOutlinePaint)
+    val expLabelY =
+      expLabelRect.centerY() - (expLabelPaint.descent() + expLabelPaint.ascent()) / 2f
+    canvas.drawText("Exp Date", expLabelRect.centerX(), expLabelY, expLabelPaint)
+
+    if (status == PassStatus.EXPIRED) {
+      val expiredBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#BA1A1A") }
+      canvas.drawRect(expValueRect, expiredBg)
+    } else {
+      canvas.drawRect(expValueRect, boxOutlinePaint)
+    }
+
+    val expValuePaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (status == PassStatus.EXPIRED) Color.WHITE else stickerDarkInk
+        textSize = (bottomRowH * 0.60f).coerceIn(7.5f, 13f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+      }
+    val expDateText = DateUtils.formatDisplayDate(record.expirationDateIso)
+    val expValueY =
+      expValueRect.centerY() - (expValuePaint.descent() + expValuePaint.ascent()) / 2f
+    canvas.drawText(expDateText, expValueRect.centerX(), expValueY, expValuePaint)
+
+    canvas.restore()
+
+    // Thick yellow outer border matching sample sticker
+    val borderStrokeW = (w * 0.016f).coerceIn(2f, 4.2f)
+    val outerBorderPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = stickerBorderYellow
+        strokeWidth = borderStrokeW
+      }
+    canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, outerBorderPaint)
   }
 
   private class PassPrintDocumentAdapter(
     private val context: Context,
     private val records: List<VehicleRecord>,
-    private val layout: PassPrintLayout,
+    private val institutionSettings: InstitutionSettings,
+    private val stickerSize: StickerPhysicalSize,
     private val issuedDateIso: String,
   ) : PrintDocumentAdapter() {
 
@@ -539,9 +605,9 @@ object PassPrintManager {
         return
       }
       printAttributes = newAttributes
-      val pageCount = calculatePageCount(records.size, layout).coerceAtLeast(1)
+      val pageCount = calculatePageCount(records.size, stickerSize).coerceAtLeast(1)
       val info =
-        PrintDocumentInfo.Builder("gatepass_vehicle_passes.pdf")
+        PrintDocumentInfo.Builder("gatepass_vehicle_stickers.pdf")
           .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
           .setPageCount(pageCount)
           .build()
@@ -561,28 +627,32 @@ object PassPrintManager {
       }
 
       val pdfDocument = PrintedPdfDocument(context, attrs)
-      val chunks = records.chunked(layout.passesPerPage)
+      val perPage = stickerSize.passesPerPage
+      val chunks = records.chunked(perPage)
       val totalPages = chunks.size
       val writtenPages = mutableListOf<PageRange>()
+      val customLogoBitmap = loadLogoBitmap(institutionSettings.customLogoPath)
 
       try {
         chunks.forEachIndexed { pageIndex, pageRecords ->
           if (cancellationSignal?.isCanceled == true) {
             callback.onWriteCancelled()
-            pdfDocument.close()
             return
           }
           if (containsPage(pages, pageIndex)) {
             val page = pdfDocument.startPage(pageIndex)
-            drawPageOfPasses(
+            drawPageOfStickers(
               canvas = page.canvas,
               pageWidth = page.info.pageWidth.toFloat(),
               pageHeight = page.info.pageHeight.toFloat(),
               pageRecords = pageRecords,
+              startIndex = pageIndex * perPage,
               pageIndex = pageIndex,
               totalPages = totalPages,
               totalRecords = records.size,
-              layout = layout,
+              institutionSettings = institutionSettings,
+              stickerSize = stickerSize,
+              customLogoBitmap = customLogoBitmap,
               issuedDateIso = issuedDateIso,
             )
             pdfDocument.finishPage(page)
@@ -596,8 +666,9 @@ object PassPrintManager {
         }
         callback.onWriteFinished(writtenPages.toTypedArray())
       } catch (ex: Exception) {
-        callback.onWriteFailed(ex.localizedMessage ?: "Failed to render printable passes")
+        callback.onWriteFailed(ex.localizedMessage ?: "Failed to render printable stickers")
       } finally {
+        customLogoBitmap?.recycle()
         pdfDocument.close()
       }
     }
